@@ -1,3 +1,5 @@
+import type { EnemyKind, FootstepSurface } from './types';
+
 /**
  * Procedural Web Audio retro PS1 synth sound effects engine (zero external audio files).
  */
@@ -117,8 +119,10 @@ export class SoundEngine {
   }
 
   public playShieldBlock() {
-    this.playTone(720, 480, 0.18, 'square', 0.14);
-    this.playTone(1180, 860, 0.22, 'triangle', 0.12);
+    const pitch = 0.94 + Math.random() * 0.12;
+    this.playNoise(0.09, 2600 * pitch, 'bandpass', 0.18);
+    this.playTone(720 * pitch, 480 * pitch, 0.18, 'square', 0.14);
+    this.playTone(1180 * pitch, 860 * pitch, 0.22, 'triangle', 0.12);
   }
 
   public playFireballCast() {
@@ -183,6 +187,98 @@ export class SoundEngine {
   public playPitFallWhoosh() {
     this.playNoise(1.2, 550, 'bandpass', 0.16);
     this.playTone(300, 90, 1.1, 'sine', 0.08);
+  }
+
+  public playFootstep(surface: FootstepSurface, intensity = 1) {
+    const pitch = 0.9 + Math.random() * 0.22;
+    const gain = Math.min(0.11, 0.052 * intensity);
+    if (surface === 'grass') {
+      this.playNoise(0.075, 520 * pitch, 'lowpass', gain);
+      this.playTone(105 * pitch, 58 * pitch, 0.055, 'triangle', gain * 0.34);
+    } else if (surface === 'mud') {
+      this.playNoise(0.11, 270 * pitch, 'lowpass', gain * 1.15);
+      this.playTone(72 * pitch, 34 * pitch, 0.09, 'sine', gain * 0.52);
+    } else if (surface === 'obsidian') {
+      this.playNoise(0.055, 1350 * pitch, 'bandpass', gain * 0.9);
+      this.playTone(150 * pitch, 74 * pitch, 0.055, 'square', gain * 0.38);
+    } else {
+      this.playNoise(0.06, 860 * pitch, 'bandpass', gain);
+      this.playTone(118 * pitch, 62 * pitch, 0.052, 'triangle', gain * 0.42);
+    }
+  }
+
+  public playLanding(surface: FootstepSurface, fallSpeed = 8) {
+    const strength = Math.min(1.5, Math.max(0.6, fallSpeed / 9));
+    const pitch = 0.9 + Math.random() * 0.16;
+    this.playNoise(0.16, (surface === 'grass' || surface === 'mud' ? 330 : 520) * pitch, 'lowpass', 0.15 * strength);
+    this.playTone(92 * pitch, 32 * pitch, 0.14, 'triangle', 0.1 * strength);
+  }
+
+  public playEnemyAttack(kind: EnemyKind) {
+    const pitch = 0.9 + Math.random() * 0.18;
+    if (kind === 'crow' || kind === 'bat') {
+      this.playNoise(0.16, 1250 * pitch, 'bandpass', 0.1);
+      this.playTone(720 * pitch, 260 * pitch, 0.2, 'sawtooth', 0.08);
+    } else if (kind === 'fireslug') {
+      this.playNoise(0.18, 900 * pitch, 'lowpass', 0.12);
+      this.playTone(180 * pitch, 320 * pitch, 0.18, 'sawtooth', 0.08);
+    } else if (kind === 'miniboss') {
+      this.playNoise(0.22, 520 * pitch, 'bandpass', 0.18);
+      this.playTone(150 * pitch, 55 * pitch, 0.24, 'sawtooth', 0.13);
+    } else {
+      this.playNoise(0.14, 1050 * pitch, 'bandpass', 0.11);
+      this.playTone(280 * pitch, 120 * pitch, 0.13, 'square', 0.06);
+    }
+  }
+
+  public playEnemyHurt(kind: EnemyKind) {
+    const pitch = 0.9 + Math.random() * 0.2;
+    if (kind === 'crow' || kind === 'bat') {
+      this.playTone(860 * pitch, 390 * pitch, 0.13, 'sawtooth', 0.055);
+    } else if (kind === 'fireslug') {
+      this.playNoise(0.13, 1500 * pitch, 'highpass', 0.065);
+      this.playTone(210 * pitch, 120 * pitch, 0.12, 'sawtooth', 0.05);
+    } else if (kind === 'miniboss') {
+      this.playTone(155 * pitch, 82 * pitch, 0.2, 'sawtooth', 0.1);
+    } else {
+      this.playNoise(0.08, 980 * pitch, 'bandpass', 0.07);
+      this.playTone(260 * pitch, 150 * pitch, 0.1, 'square', 0.05);
+    }
+  }
+
+  public playEnemyDeath(kind: EnemyKind) {
+    const pitch = 0.9 + Math.random() * 0.18;
+    if (kind === 'crow' || kind === 'bat') {
+      this.playTone(980 * pitch, 210 * pitch, 0.32, 'sawtooth', 0.11);
+      this.playNoise(0.16, 1600 * pitch, 'bandpass', 0.07, 0.03);
+    } else if (kind === 'fireslug') {
+      this.playNoise(0.38, 2200 * pitch, 'highpass', 0.11);
+      this.playTone(190 * pitch, 45 * pitch, 0.34, 'sawtooth', 0.1);
+    } else if (kind === 'miniboss') {
+      this.playNoise(0.42, 360 * pitch, 'lowpass', 0.25);
+      this.playTone(150 * pitch, 34 * pitch, 0.46, 'sawtooth', 0.2);
+      this.playNoise(0.16, 900 * pitch, 'bandpass', 0.12, 0.18);
+    } else {
+      // Skeleton bone clatter: several small brittle impacts after the main crack.
+      this.playNoise(0.11, 1100 * pitch, 'bandpass', 0.14);
+      this.playTone(220 * pitch, 82 * pitch, 0.13, 'square', 0.09);
+      this.playNoise(0.055, 1700 * pitch, 'bandpass', 0.07, 0.09);
+      this.playNoise(0.05, 1400 * pitch, 'bandpass', 0.055, 0.16);
+      this.playNoise(0.045, 1900 * pitch, 'bandpass', 0.045, 0.23);
+    }
+  }
+
+  public playLavaSizzle() {
+    const pitch = 0.9 + Math.random() * 0.2;
+    this.playNoise(0.28, 2500 * pitch, 'highpass', 0.12);
+    this.playTone(150 * pitch, 55 * pitch, 0.2, 'sawtooth', 0.08);
+  }
+
+  public playSplash() {
+    const pitch = 0.92 + Math.random() * 0.16;
+    this.playNoise(0.34, 760 * pitch, 'bandpass', 0.2);
+    this.playNoise(0.22, 260 * pitch, 'lowpass', 0.17, 0.04);
+    this.playTone(210 * pitch, 70 * pitch, 0.24, 'sine', 0.08);
   }
 
   public dispose() {

@@ -59,6 +59,7 @@ import {
   createInitialPlayerCombat,
   createInitialProgression,
   detectZone,
+  getFootstepSurface,
   isAttackFromFront,
   resolveSprintAndBlock,
   respawnAtActiveCheckpoint,
@@ -192,6 +193,7 @@ export class QueensDomainEngine {
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
   private walkBobPhase = 0;
+  private footstepDistanceAcc = 0;
   private trauma = 0;
   private hitstopTimer = 0;
   private lavaBurnCooldown = 0;
@@ -2084,7 +2086,9 @@ export class QueensDomainEngine {
       enemy.state = 'dead';
       enemy.deathTimer = 0.45;
       this.combat.kills += 1;
-      this.emitParticles(enemy.pos.x, enemy.pos.y + 1.0, enemy.pos.z, 18, 0xe8d5b7, 6.0, 0.55);
+      this.sound.playEnemyDeath(enemy.spec.kind);
+      const deathColor = enemy.spec.kind === 'fireslug' ? 0xff6a1a : enemy.spec.kind === 'crow' || enemy.spec.kind === 'bat' ? 0x5b4a68 : 0xe8d5b7;
+      this.emitParticles(enemy.pos.x, enemy.pos.y + 1.0, enemy.pos.z, enemy.spec.kind === 'miniboss' ? 30 : 18, deathColor, 6.0, 0.55);
 
       if (enemy.spec.kind === 'miniboss' && !this.progression.miniBossDefeated) {
         this.progression.miniBossDefeated = true;
@@ -2096,6 +2100,8 @@ export class QueensDomainEngine {
         this.showBanner("Gardien vaincu ! Brasero du Château activé & escaliers débloqués !", 4.5);
       }
       this.pushHudSnapshot();
+    } else {
+      this.sound.playEnemyHurt(enemy.spec.kind);
     }
   }
 
@@ -2249,10 +2255,14 @@ export class QueensDomainEngine {
     if (blocked) {
       this.sound.playShieldBlock();
       this.trauma = Math.min(1, this.trauma + 0.14);
-      this.emitParticles(this.playerPos.x, this.playerPos.y + 1.1, this.playerPos.z - 0.5, 8, 0xffe066, 4.0, 0.3);
+      const shieldX = this.playerPos.x - Math.sin(this.yaw) * 0.72;
+      const shieldZ = this.playerPos.z - Math.cos(this.yaw) * 0.72;
+      this.emitParticles(shieldX, this.playerPos.y + 1.1, shieldZ, 14, 0xffe066, 5.2, 0.32);
+      this.emitParticles(shieldX, this.playerPos.y + 1.0, shieldZ, 5, 0xfff6c8, 3.4, 0.22);
     } else {
       this.sound.playPlayerHurt();
       this.trauma = Math.min(1, this.trauma + 0.35);
+      this.emitParticles(this.playerPos.x, this.playerPos.y + 1.15, this.playerPos.z, 8, 0xb3182d, 3.8, 0.34);
     }
 
     if (this.combat.hp <= 0) {
@@ -2403,6 +2413,10 @@ export class QueensDomainEngine {
       this.sound.playJump();
     }
 
+    const prevX = this.playerPos.x;
+    const prevZ = this.playerPos.z;
+    const wasGrounded = this.playerGrounded;
+    const impactFallSpeed = Math.max(0, -this.playerVel.y);
     const res = resolvePlayerPhysics(
       this.playerPos,
       this.playerVel,
@@ -2413,6 +2427,27 @@ export class QueensDomainEngine {
     this.playerPos.set(res.pos.x, res.pos.y, res.pos.z);
     this.playerVel.set(res.vel.x, res.vel.y, res.vel.z);
     this.playerGrounded = res.grounded;
+
+    const footSurface = getFootstepSurface(this.playerPos, this.combat.isFallingInPit);
+    const horizontalTravel = Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ);
+    if (this.playerGrounded && horizontalTravel > 0.005) {
+      this.footstepDistanceAcc += horizontalTravel;
+      const strideLength = this.combat.isSprinting ? 1.9 : this.combat.isBlocking ? 1.35 : 1.55;
+      if (this.footstepDistanceAcc >= strideLength) {
+        this.footstepDistanceAcc %= strideLength;
+        const intensity = this.combat.isSprinting ? 1.25 : this.combat.isBlocking ? 0.68 : 1.0;
+        this.sound.playFootstep(footSurface, intensity);
+      }
+    } else if (!this.playerGrounded) {
+      this.footstepDistanceAcc = 0;
+    }
+
+    if (!wasGrounded && this.playerGrounded && impactFallSpeed > 4.5) {
+      this.sound.playLanding(footSurface, impactFallSpeed);
+      const dustColor = footSurface === 'grass' ? 0x6c7a42 : footSurface === 'mud' ? 0x4a3828 : footSurface === 'obsidian' ? 0x594a70 : 0x8d8794;
+      this.emitParticles(this.playerPos.x, this.playerPos.y + 0.08, this.playerPos.z, 7, dustColor, 2.8, 0.32);
+    }
+
     this.playerKnockbackX = THREE.MathUtils.damp(this.playerKnockbackX, 0, 9, dt);
     this.playerKnockbackZ = THREE.MathUtils.damp(this.playerKnockbackZ, 0, 9, dt);
     this.resolvePlayerEnemyOverlap();
@@ -2439,7 +2474,12 @@ export class QueensDomainEngine {
     }
 
     // Fall into abyss off bridge/sidepath or into the ocean -> lethal
-    if ((this.playerPos.y < -18 && this.playerPos.y > -80) || isInOceanWater(this.playerPos)) {
+    const hitOceanWater = isInOceanWater(this.playerPos);
+    if ((this.playerPos.y < -18 && this.playerPos.y > -80) || hitOceanWater) {
+      if (hitOceanWater) {
+        this.sound.playSplash();
+        this.emitParticles(this.playerPos.x, -7.65, this.playerPos.z, 24, 0x6fa8c8, 5.5, 0.6);
+      }
       this.applyPlayerDamage(999, true);
       return;
     }
@@ -2450,6 +2490,7 @@ export class QueensDomainEngine {
       this.lavaBurnCooldown = 0.65;
       this.playerVel.y = 5.5; // Reflexive sear hop
       this.playerGrounded = false;
+      this.sound.playLavaSizzle();
       this.emitParticles(this.playerPos.x, this.playerPos.y + 0.3, this.playerPos.z, 10, 0xff5500, 5.0, 0.4);
       this.applyPlayerDamage(24, true);
     }
@@ -2633,6 +2674,7 @@ export class QueensDomainEngine {
           if (enemy.stateTimer <= 0) {
             enemy.state = 'attack';
             enemy.stateTimer = 0.35;
+            this.sound.playEnemyAttack(enemy.spec.kind);
           }
         } else if (enemy.state === 'attack') {
           enemy.stateTimer -= dt;
@@ -2686,6 +2728,7 @@ export class QueensDomainEngine {
           if (enemy.stateTimer <= 0) {
             enemy.state = 'attack';
             enemy.stateTimer = 0.85;
+            this.sound.playEnemyAttack('fireslug');
             // Launch parabolic leap toward player!
             const dx = this.playerPos.x - enemy.pos.x;
             const dz = this.playerPos.z - enemy.pos.z;
@@ -2851,6 +2894,7 @@ export class QueensDomainEngine {
           if (enemy.stateTimer <= 0) {
             enemy.state = 'attack';
             enemy.stateTimer = 0.2;
+            this.sound.playEnemyAttack(enemy.spec.kind);
             if (distToPlayer <= attackRange + 0.6 && Math.abs(this.playerPos.y - enemy.pos.y) < 2.2) {
               this.applyPlayerDamage(enemy.spec.damage, false, enemy.pos);
             }

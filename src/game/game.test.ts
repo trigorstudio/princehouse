@@ -15,6 +15,7 @@ import {
   createInitialPlayerCombat,
   createInitialProgression,
   detectZone,
+  getFootstepSurface,
   isAttackFromFront,
   resolveSprintAndBlock,
   respawnAtActiveCheckpoint,
@@ -31,6 +32,7 @@ import {
   resolvePlayerPhysics,
 } from './physics';
 import { buildInteractables, buildWorldColliders, buildEnemySpawns } from './worldLayout';
+import { SoundEngine } from './audio';
 import {
   buildEffectiveEnemySpawns,
   buildPropCollider,
@@ -474,4 +476,26 @@ test('Lunge hit impulse pushes both enemy and player in opposite directions', ()
   assert.ok(maceLunge.enemy > swordLunge.enemy);
   assert.ok(maceLunge.player > swordLunge.player);
   assert.ok(swordLunge.enemy > swordLunge.player);
+});
+
+test('Footstep surfaces match zones and procedural sound methods are safe without browser AudioContext', () => {
+  assert.equal(getFootstepSurface({ x: 0, y: 0, z: 2 }, false), 'stone');
+  assert.equal(getFootstepSurface({ x: -25, y: 0, z: 60 }, false), 'grass');
+  assert.equal(getFootstepSurface({ x: 25, y: 0, z: 60 }, false), 'grass');
+  assert.equal(getFootstepSurface({ x: 0, y: 0, z: 60 }, false), 'mud');
+  assert.equal(getFootstepSurface({ x: 0, y: -220, z: 87 }, false), 'obsidian');
+
+  const sound = new SoundEngine();
+  assert.equal(sound.isMuted(), false);
+  sound.playFootstep('stone', 1);
+  sound.playFootstep('grass', 1);
+  sound.playFootstep('mud', 1);
+  sound.playFootstep('obsidian', 1);
+  sound.playLanding('stone', 8);
+  sound.playEnemyAttack('skeleton');
+  sound.playEnemyHurt('skeleton');
+  sound.playEnemyDeath('miniboss');
+  sound.playLavaSizzle();
+  sound.playSplash();
+  sound.dispose();
 });

@@ -1,5 +1,6 @@
 import type {
   CheckpointId,
+  FootstepSurface,
   PlayerCombatState,
   ProgressionState,
   Vec3,
@@ -246,4 +247,15 @@ export function detectZone(pos: Vec3, isFallingInPit: boolean): ZoneId {
   if (pos.z >= 49) return 'swamp';
   if (pos.z >= 24) return 'mountains';
   return 'bridge';
+}
+
+/**
+ * Maps the player's current zone to the dominant footstep surface material.
+ */
+export function getFootstepSurface(pos: Vec3, isFallingInPit: boolean): FootstepSurface {
+  const zone = detectZone(pos, isFallingInPit);
+  if (zone === 'forest' || zone === 'coast') return 'grass';
+  if (zone === 'swamp') return 'mud';
+  if (zone === 'hell' || zone === 'falling') return 'obsidian';
+  return 'stone';
 }

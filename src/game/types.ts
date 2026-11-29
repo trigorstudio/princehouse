@@ -23,6 +23,8 @@ export type ZoneId =
 
 export type CheckpointId = 'bridge' | 'courtyard';
 
+export type FootstepSurface = 'stone' | 'grass' | 'mud' | 'obsidian';
+
 export type EnemyKind = 'skeleton' | 'crow' | 'bat' | 'miniboss' | 'fireslug';
 
 export type PropKind =

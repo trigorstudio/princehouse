@@ -18,3 +18,10 @@
 - Les collisions et la progression restent dans `src/game/worldLayout.ts`; ne pas déplacer les meshes structurels sans synchroniser les colliders.
 - Les objets structurels GLB portent `collider_id`; les détails fusionnés portent `merged_static_detail`.
 - Préserver les contrats dynamiques attendus par le moteur: `drawbridgePivot`, `leverGroup.userData.armPivot`, `chestGroup.userData.lidPivot/glowOrb`, `macePedestal.userData.maceObj`, `courtyardBrazier.userData.flameGroup/light`, `hellRelic.userData.crown/gem`, `bookMeshes`, `lavaMesh`, `swampWaterMesh`, `flameMeshes`, `torchLights`, `terrainMeshes`, `worldObjects`.
+
+## Audio et FX
+
+- Synthèse procédurale Web Audio sans fichiers externes: `src/game/audio.ts`.
+- Les surfaces de pas sont déterminées par `getFootstepSurface` dans `src/game/rules.ts` selon la zone: pierre, herbe, boue, obsidienne.
+- Les pas sont déclenchés par distance réellement parcourue dans `updatePlayer`, pas par un simple timer.
+- Les impacts de combat, blocage, morts ennemies, lave et splash océan ont aussi des particules via `emitParticles`.
