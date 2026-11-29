@@ -65,6 +65,13 @@ Important : si un mesh structurel Blender bouge, synchroniser son collider dans 
 - Molette : changer d'arme débloquée
 - Tab dans l'éditeur : tester / caméra libre
 
+## Audio
+
+- Musique d exploration : `public/assets/audio/wind-through-silent-bells.mp3`
+- Effets sonores : synthèse procédurale Web Audio dans `src/game/audio.ts`, aucun fichier d effet externe.
+- Pour remplacer la musique, déposer un autre MP3 au même nom ou modifier le chemin dans `src/game/audio.ts`.
+- Avant distribution publique, vérifier les droits/licence du morceau utilisé.
+
 ## Pour les créateurs et agents IA
 
 Le projet est volontairement lisible par zones. Un agent peut modifier ou remplacer une collection Blender (`ENV_Bridge`, `ENV_Castle`, `ENV_Wilds`, `ENV_Hell`, `ENV_Expansion`), réexporter son GLB, puis ajuster les colliders et spawns TypeScript. Les tests dans `src/game/game.test.ts` servent de filet de sécurité pour les collisions, le knockback, les rampes, le précipice océanique et la progression.

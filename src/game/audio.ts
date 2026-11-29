@@ -7,9 +7,19 @@ export class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
   private noiseBuffer: AudioBuffer | null = null;
+  private explorationMusic: HTMLAudioElement | null = null;
+  private explorationMusicWanted = false;
+  private musicRetryListenersArmed = false;
 
   public setMuted(m: boolean) {
     this.muted = m;
+    if (!this.explorationMusic) return;
+    this.explorationMusic.muted = m;
+    if (m) {
+      this.explorationMusic.pause();
+    } else if (this.explorationMusicWanted) {
+      void this.explorationMusic.play().catch(() => this.armMusicAutoplayRetry());
+    }
   }
 
   public isMuted(): boolean {
@@ -281,7 +291,51 @@ export class SoundEngine {
     this.playTone(210 * pitch, 70 * pitch, 0.24, 'sine', 0.08);
   }
 
+  private ensureExplorationMusic(): HTMLAudioElement | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.explorationMusic) {
+      this.explorationMusic = new Audio('/assets/audio/wind-through-silent-bells.mp3');
+      this.explorationMusic.loop = true;
+      this.explorationMusic.preload = 'auto';
+      this.explorationMusic.volume = 0.28;
+    }
+    this.explorationMusic.muted = this.muted;
+    return this.explorationMusic;
+  }
+
+  private armMusicAutoplayRetry() {
+    if (this.musicRetryListenersArmed || typeof document === 'undefined') return;
+    this.musicRetryListenersArmed = true;
+    const retry = () => {
+      this.musicRetryListenersArmed = false;
+      if (!this.explorationMusicWanted || this.muted || !this.explorationMusic) return;
+      void this.explorationMusic.play().catch(() => this.armMusicAutoplayRetry());
+    };
+    document.addEventListener('pointerdown', retry, { once: true });
+    document.addEventListener('keydown', retry, { once: true });
+  }
+
+  public startExplorationMusic() {
+    this.explorationMusicWanted = true;
+    if (this.muted) return;
+    const music = this.ensureExplorationMusic();
+    if (!music) return;
+    void music.play().catch(() => this.armMusicAutoplayRetry());
+  }
+
+  public pauseExplorationMusic() {
+    this.explorationMusicWanted = false;
+    this.explorationMusic?.pause();
+  }
+
+  public isExplorationMusicPlaying(): boolean {
+    return !!this.explorationMusic && !this.explorationMusic.paused;
+  }
+
   public dispose() {
+    this.explorationMusicWanted = false;
+    this.explorationMusic?.pause();
+    this.explorationMusic = null;
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

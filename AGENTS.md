@@ -25,3 +25,4 @@
 - Les surfaces de pas sont déterminées par `getFootstepSurface` dans `src/game/rules.ts` selon la zone: pierre, herbe, boue, obsidienne.
 - Les pas sont déclenchés par distance réellement parcourue dans `updatePlayer`, pas par un simple timer.
 - Les impacts de combat, blocage, morts ennemies, lave et splash océan ont aussi des particules via `emitParticles`.
+- Musique exploration: `public/assets/audio/wind-through-silent-bells.mp3`, contrôlée par `startExplorationMusic` / `pauseExplorationMusic` dans `SoundEngine`.

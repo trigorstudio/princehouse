@@ -497,5 +497,8 @@ test('Footstep surfaces match zones and procedural sound methods are safe withou
   sound.playEnemyDeath('miniboss');
   sound.playLavaSizzle();
   sound.playSplash();
+  sound.startExplorationMusic();
+  assert.equal(sound.isExplorationMusicPlaying(), false);
+  sound.pauseExplorationMusic();
   sound.dispose();
 });

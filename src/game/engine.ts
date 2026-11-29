@@ -1122,6 +1122,7 @@ export class QueensDomainEngine {
     document.body.dataset.state = 'playing';
     this.elapsedSec = 0;
     this.drawbridgeHintShown = false;
+    this.sound.startExplorationMusic();
     this.showBanner('Grand Pont — Sautez à droite vers le sentier pour trouver le levier du pont-levis', 4.5);
     this.pushHudSnapshot();
   }
@@ -1142,6 +1143,7 @@ export class QueensDomainEngine {
     this.freecamYaw = 0;
     this.freecamPitch = -0.35;
     document.body.dataset.state = 'editor';
+    this.sound.pauseExplorationMusic();
     this.showBanner('Éditeur de Niveau — Clic droit pour tourner · ZQSD/Espace/C voler · E Marqueur · R Dessin', 4.5);
     this.pushHudSnapshot();
   }
@@ -1176,9 +1178,11 @@ export class QueensDomainEngine {
       this.spawnAllEnemies();
       this.syncWeaponVisibility();
       this.editorMode = 'playtest';
+      this.sound.startExplorationMusic();
       this.showBanner('Mode Test Joueur — Appuyez sur Tab pour revenir en caméra libre', 3.5);
     } else {
       document.exitPointerLock?.();
+      this.sound.pauseExplorationMusic();
       this.editorMode = 'freecam';
       this.freecamPos.set(this.playerPos.x, this.playerPos.y + 3.2, this.playerPos.z + 4.0);
       this.freecamYaw = this.yaw;
@@ -1842,6 +1846,7 @@ export class QueensDomainEngine {
     if (this.phase !== 'playing') return;
     this.phase = 'paused';
     document.body.dataset.state = 'paused';
+    this.sound.pauseExplorationMusic();
     this.resetInputStates();
     document.exitPointerLock?.();
     this.pushHudSnapshot();
@@ -1851,6 +1856,7 @@ export class QueensDomainEngine {
     if (this.phase !== 'paused') return;
     this.phase = 'playing';
     document.body.dataset.state = 'playing';
+    this.sound.startExplorationMusic();
     this.resetInputStates();
     this.pushHudSnapshot();
   }
@@ -1868,6 +1874,7 @@ export class QueensDomainEngine {
     this.selectedEntity = null;
     this.selectionBoxHelper.visible = false;
     document.body.dataset.state = 'title';
+    this.sound.pauseExplorationMusic();
     this.resetInputStates();
     document.exitPointerLock?.();
     this.pushHudSnapshot();
@@ -1886,6 +1893,7 @@ export class QueensDomainEngine {
     }
     this.phase = 'playing';
     document.body.dataset.state = 'playing';
+    this.sound.startExplorationMusic();
     this.sound.playCheckpoint();
     this.showBanner('Ressuscité au point de sauvegarde — Les ennemis sont revenus', 3.2);
     this.pushHudSnapshot();
@@ -2290,6 +2298,7 @@ export class QueensDomainEngine {
       } else {
         this.phase = 'gameover';
         document.body.dataset.state = 'gameover';
+        this.sound.pauseExplorationMusic();
         this.resetInputStates();
         document.exitPointerLock?.();
       }
