@@ -1,0 +1,29 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+
+# Local secrets and environment files
+.env*
+
+# AI Studio / local agent artifacts
+.aistudio/
+metadata.json
+.env.example
+bun.lock
+
+# Browser test artifacts
+.playwright-mcp/
+game_*.png
+
+# Blender autosaves/backups (source .blend files are intentionally committed)
+*.blend1
+
+# Devin local permissions/config
+.devin/
+
+# Python caches
+__pycache__/
+*.py[cod]
