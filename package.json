@@ -27,5 +27,5 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.0"
   },
-  "description": "Haunted Castle — FPS RPG rétro PS1 avec pipeline Blender"
+  "description": "Prince House — FPS RPG rétro PS1 avec pipeline Blender"
 }

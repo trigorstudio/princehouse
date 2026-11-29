@@ -45,7 +45,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </svg>
 
         <h1 className="font-display text-4xl md:text-5xl font-bold tracking-wider text-[#f0e4cc] drop-shadow-[0_4px_12px_rgba(0,0,0,0.95)] [text-wrap:balance]">
-          Haunted Castle
+          Prince House
         </h1>
         <p className="mt-1.5 text-xs md:text-sm tracking-[0.22em] uppercase text-[#c4b18f] drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]">
           Chroniques du Pont d’Obsidienne
@@ -60,7 +60,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               onClick={onStart}
               className="px-8 py-3.5 bg-[#7a1e1e] hover:bg-[#962626] active:translate-y-0.5 text-[#f7ecd5] font-display text-lg font-bold tracking-wider border-2 border-[#c99e4c] shadow-[0_6px_20px_rgba(0,0,0,0.8)] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#f0c76e]"
             >
-              Entrer dans le Domaine
+              Niveau 0
             </button>
 
             <button
