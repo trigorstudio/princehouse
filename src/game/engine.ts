@@ -2640,6 +2640,9 @@ export class QueensDomainEngine {
   }
 
   public returnToTitle() {
+    // Le décor du titre est le monde proto (pont/château) — on le réaffiche après une partie PH.
+    this.worldMode = 'niveau0';
+    this.applyBlenderRootsVisibility();
     this.phase = 'title';
     this.editorMode = 'freecam';
     this.selectedEntity = null;
@@ -5204,7 +5207,8 @@ export class QueensDomainEngine {
     const zoneProbe = this.isFreecamActive() ? this.freecamPos : this.playerPos;
     let targetHex: number;
     let targetDensity: number;
-    if (this.isPh()) {
+    // Écran titre : la caméra survole le monde proto — brouillard proto même après une fin PH.
+    if (this.isPh() && this.phase !== 'title') {
       const phZone = detectPhZone(zoneProbe);
       this.currentPhZone = phZone;
       this.currentZone = 'bridge'; // valeur neutre, non utilisée en mode PH
