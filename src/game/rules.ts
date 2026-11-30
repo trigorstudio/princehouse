@@ -3,6 +3,7 @@ import type {
   FootstepSurface,
   PlayerCombatState,
   ProgressionState,
+  RightHandWeapon,
   Vec3,
   ZoneId,
 } from './types';
@@ -10,18 +11,35 @@ import type {
 export const FIREBALL_MANA_COST = 25;
 export const MANA_REGEN_PER_SEC = 7.5;
 export const SHIELD_BLOCK_MITIGATION = 0; // Shield blocks 100% of enemy attack damage
-export const HELL_PIT_FALL_DURATION = 10.0; // ~10 seconds fall as requested
 
 export const WALK_SPEED = 6.6;
 export const BLOCK_SPEED = 4.2;
 export const SPRINT_SPEED = 10.6;
 export const LUNGE_SPEED = 24.0;
 export const LUNGE_DURATION = 0.30;
+export const LUNGE_LANDING_DURATION = 0.20;
+export const ATTACK_STEP_DURATION = 0.14;
+export const ATTACK_STEP_SPEED = 4.4;
 export const SWORD_BASE_DAMAGE = 28;
 export const SWORD_LUNGE_DAMAGE = 44;
 export const MACE_BASE_DAMAGE = 48;
 export const MACE_LUNGE_DAMAGE = 72;
+export const AERIAL_HIT_BOUNCE_VELOCITY = 5.8;
+export const AERIAL_HIT_CHAIN_WINDOW = 0.65;
+export const DIVE_ATTACK_FALL_SPEED = 16.0;
+export const DIVE_ATTACK_DOWNWARD_ACCEL = 48.0;
+export const DIVE_ATTACK_HORIZONTAL_CONTROL = 0.35;
+export const DIVE_ATTACK_DAMAGE_MULTIPLIER = 2.0;
+export const DIVE_ATTACK_RADIUS = 2.1;
+export const DIVE_ATTACK_GROUND_HOLD_DURATION = 0.24;
+export const DIVE_ATTACK_SLOW_DURATION = 0.1;
+export const DIVE_ATTACK_SLOW_MULTIPLIER = 0.35;
 export const SHIELD_FRONT_MIN_DOT = 0.2; // ~157 deg frontal arc (~78.5 deg each side)
+
+export function computeDiveAttackDamage(weapon: RightHandWeapon): number {
+  const base = weapon === 'mace' ? MACE_BASE_DAMAGE : weapon === 'pickaxe' ? 18 : SWORD_BASE_DAMAGE;
+  return base * DIVE_ATTACK_DAMAGE_MULTIPLIER;
+}
 
 export function computeMeleeImpactImpulse(isMace: boolean, isLunge: boolean): { enemy: number; player: number } {
   return {
@@ -30,9 +48,33 @@ export function computeMeleeImpactImpulse(isMace: boolean, isLunge: boolean): { 
   };
 }
 
+export function computeAttackStepVelocity(yaw: number, timer: number): { x: number; z: number } {
+  if (timer <= 0) return { x: 0, z: 0 };
+  const fade = Math.min(1, timer / ATTACK_STEP_DURATION);
+  const speed = ATTACK_STEP_SPEED * fade;
+  return {
+    x: -Math.sin(yaw) * speed,
+    z: -Math.cos(yaw) * speed,
+  };
+}
+
+export function computeLungeLandingSlideVelocity(
+  start: { x: number; z: number },
+  target: { x: number; z: number },
+  timer: number,
+): { x: number; z: number } {
+  const progress = 1 - Math.max(0, Math.min(1, timer / LUNGE_LANDING_DURATION));
+  const eased = progress * progress * (3 - 2 * progress);
+  return {
+    x: start.x + (target.x - start.x) * eased,
+    z: start.z + (target.z - start.z) * eased,
+  };
+}
+
 export const CHECKPOINT_POSITIONS: Record<CheckpointId, Vec3> = {
   bridge: { x: 0, y: 0, z: 2 },
   courtyard: { x: 0, y: 0, z: -40 },
+  campfire: { x: 42.2, y: 0, z: 92 },
 };
 
 export const ZONE_LABELS: Record<ZoneId, string> = {
@@ -57,11 +99,14 @@ export function createInitialProgression(): ProgressionState {
   return {
     drawbridgeLowered: false,
     miniBossDefeated: false,
+    demonDefeated: false,
     hasReadNote: false,
     hasChestKey: false,
     chestOpened: false,
     hasMagicStaff: false,
     hasMace: false,
+    hasBoomerang: false,
+    campfireLit: false,
     bouldersDestroyed: false,
     hellRelicClaimed: false,
     activeCheckpoint: 'bridge',

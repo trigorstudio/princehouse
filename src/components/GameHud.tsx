@@ -62,8 +62,8 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* Mana Bar (Unlocked with Magic Staff) */}
-          {hud.hasMagicStaff && (
+          {/* Mana Bar (débloquée avec un bâton) */}
+          {(hud.hasMagicStaff || hud.hasRayStaff) && (
             <div data-testid="hud-mana-container">
               <div className="flex items-center justify-between text-[11px] font-bold tracking-wider text-[#cfe0ff] mb-1">
                 <span className="flex items-center gap-1.5">
@@ -90,6 +90,22 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
+          {/* Oxygène sous l'eau (Prince House) */}
+          {hud.oxygen !== null && (
+            <div data-testid="hud-oxygen-container">
+              <div className="flex items-center justify-between text-[11px] font-bold tracking-wider text-[#b8e8d8] mb-1">
+                <span>OXYGÈNE</span>
+                <span className="tabular-nums">{hud.oxygen}%</span>
+              </div>
+              <div className="h-2.5 w-full bg-[#0f1c18] border border-[#2f5a48] overflow-hidden">
+                <div
+                  className="h-full bg-[#3ec88e] transition-[width] duration-100"
+                  style={{ width: `${Math.max(0, Math.min(100, hud.oxygen))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Inventory / Key Clue */}
           {hud.hasChestKey && !hud.progression.chestOpened && (
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#f0c76e] pt-0.5">
@@ -100,23 +116,84 @@ export const GameHud: React.FC<GameHudProps> = ({
               <span>Clé du Coffre</span>
             </div>
           )}
+
+          {/* Items majeurs Prince House */}
+          {hud.phItems && (
+            <div className="pt-1 border-t border-[#4a3c2c]" data-testid="hud-ph-items">
+              <div className="text-[9px] uppercase tracking-wider text-[#9c8c74] mb-1">Reliques du Prince</div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    ['pickaxe', 'Pioche'],
+                    ['templeKey', 'Clé'],
+                    ['obsidianBoots', 'Bottes'],
+                    ['doubleJump', 'Saut×2'],
+                    ['divingSuit', 'Scaph.'],
+                    ['rayStaff', 'Rayon'],
+                    ['bow', 'Arc'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <div
+                    key={id}
+                    className={`px-1 py-0.5 text-center text-[9px] font-bold border ${
+                      hud.phItems?.[id]
+                        ? 'bg-[#2e2415] border-[#e0b251] text-[#ffe9b3]'
+                        : 'bg-[#141019]/60 border-[#332a24] text-[#5e544a]'
+                    }`}
+                  >
+                    {hud.phItems?.[id] ? label : '?'}
+                  </div>
+                ))}
+              </div>
+              <div className="text-[9px] uppercase tracking-wider text-[#9c8c74] mt-1.5 mb-1">Reliques du Prototype</div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    ['hasMagicStaff', 'Feu'],
+                    ['hasMace', 'Massue'],
+                    ['hasBoomerang', 'Boomer.'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <div
+                    key={id}
+                    className={`px-1 py-0.5 text-center text-[9px] font-bold border ${
+                      hud.progression[id]
+                        ? 'bg-[#2e2415] border-[#e0b251] text-[#ffe9b3]'
+                        : 'bg-[#141019]/60 border-[#332a24] text-[#5e544a]'
+                    }`}
+                  >
+                    {hud.progression[id] ? label : '?'}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Top-Center: Zone Name, Mini-Boss Bar & Event Banner */}
         <div className="flex flex-col items-center gap-2 max-w-md text-center">
-          <div className="px-4 py-1 bg-[#120e17]/85 border border-[#4d3f32]">
-            <span className="font-display text-xs md:text-sm font-bold tracking-wider text-[#dfd0b4]">
-              {hud.zoneLabel}
-            </span>
-          </div>
+          {hud.phase === 'editor' && (
+            <div className="px-4 py-1 bg-[#120e17]/85 border border-[#4d3f32]">
+              <span className="font-display text-xs md:text-sm font-bold tracking-wider text-[#dfd0b4]">
+                {hud.zoneLabel}
+              </span>
+            </div>
+          )}
 
           {hud.bossHp !== null && hud.bossMaxHp !== null && (
-            <div className="w-64 md:w-80 bg-[#140d12]/90 border border-[#7d3636] p-2">
-              <div className="flex justify-between text-[11px] font-bold text-[#f0b4a8] mb-1">
-                <span>{hud.bossName}</span>
-                <span className="tabular-nums">{hud.bossHp}/{hud.bossMaxHp}</span>
+            <div
+              className="fixed left-1/2 bottom-24 -translate-x-1/2 w-[min(78vw,860px)] bg-[#140d12]/95 border-2 border-[#8f3636] px-3 py-2.5 shadow-[0_6px_22px_rgba(0,0,0,0.85)]"
+              data-testid="boss-health-bar"
+            >
+              <div className="flex items-end justify-between gap-4 mb-1.5">
+                <span className="font-display text-sm md:text-lg font-bold tracking-[0.16em] uppercase text-[#ffd6c8]">
+                  {hud.bossName}
+                </span>
+                <span className="tabular-nums text-[11px] md:text-xs font-bold text-[#e8a89c]">
+                  {hud.bossHp}/{hud.bossMaxHp}
+                </span>
               </div>
-              <div className="h-2.5 w-full bg-[#261214] border border-[#5e2626]">
+              <div className="h-4 md:h-5 w-full bg-[#261214] border border-[#5e2626] shadow-inner">
                 <div
                   className="h-full bg-[#cc2b2b] transition-[width] duration-100"
                   style={{ width: `${bossPct}%` }}
@@ -234,7 +311,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           }`}
         >
           <div className="text-[10px] uppercase tracking-wider text-[#9c8c74]">
-            Main Droite · Clic Droit {hud.hasMagicStaff || hud.hasMace ? '· Molette' : ''}
+            Main Droite · Clic Droit {hud.hasMagicStaff || hud.hasMace || hud.progression.hasBoomerang || hud.hasPickaxe || hud.hasRayStaff || hud.hasBow ? '· Molette' : ''}
           </div>
           <div className="font-bold mt-0.5 text-[#f5e7c8]" data-testid="hud-right-weapon">
             {hud.isSprinting
@@ -243,6 +320,14 @@ export const GameHud: React.FC<GameHudProps> = ({
               ? 'Bâton Magique (25 Mana)'
               : hud.rightWeapon === 'mace'
               ? 'Massue lourde'
+              : hud.rightWeapon === 'pickaxe'
+              ? 'Pioche (brise les éboulements)'
+              : hud.rightWeapon === 'raystaff'
+              ? 'Bâton de rayon (8 Mana)'
+              : hud.rightWeapon === 'boomerang'
+              ? 'Boomerang (gratuit)'
+              : hud.rightWeapon === 'bow'
+              ? 'Arc du chasseur (portée ×2)'
               : 'Épée longue'}
           </div>
         </div>

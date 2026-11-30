@@ -1,8 +1,11 @@
-# Haunted Castle — FPS RPG Rétro PS1
+# Prince House — FPS RPG Rétro PS1
 
-Jeu FPS/RPG low-poly inspiré des jeux PS1/PS2 : pont-levis, château hanté, bibliothèque, montagnes, marais, grande forêt à étages, précipice océanique, phare lointain et gouffre infernal.
+Jeu FPS/RPG low-poly inspiré PS1/PS2, en deux modes :
 
-Le décor statique est construit dans Blender puis exporté en GLB. Les collisions, ennemis, interactions, progression et objets dynamiques restent en TypeScript pour garder un gameplay précis et modifiable.
+- **Prototype** — pont-levis, château hanté, bibliothèque, marais, grande forêt, gouffre infernal. Trouve le trésor en enfer pour finir.
+- **Aventure Surprise** — débloquée en finissant le Prototype. Le monde ouvert du Prince : tour, plaines, mine, montagnes, tombeau, forêt, volcan, pont antique brisé, ruines célestes, marais, station de recherche, phare englouti, royaume de glace, sanctuaire et Cœur du monde.
+
+Le décor statique est construit dans Blender puis exporté en GLB. Collisions, ennemis, interactions et progression restent en TypeScript.
 
 ## Lancer le jeu
 
@@ -18,60 +21,75 @@ Ouvrir http://localhost:3000.
 ## Vérifier le projet
 
 ```bash
-npm run lint
-npx tsx --test src/game/game.test.ts
+npm run lint                              # types
+npx tsx --test src/game/game.test.ts      # 19 tests gameplay
+npx tsx tools/full_playthrough.ts         # traversée complète aventure à pied — doit rester 14/14
 npm run build
 ```
 
-## Pipeline Blender
+## Aventure Surprise — progression
 
-Fichiers importants :
+Chaque relique ouvre la zone suivante :
 
-- `tools/build_blender_assets.py` — générateur procédural du monde, textures pixel art et exports GLB.
-- `assets/blender/princehouse_world_editable.blend` — version éditable avec objets séparés.
-- `assets/blender/princehouse_world_master.blend` — version optimisée/fusionnée.
-- `assets/blender/textures/` — textures pixel art générées.
-- `public/assets/env/*.glb` — assets utilisés par le jeu navigateur.
+| Relique | Lieu | Débloque |
+|---|---|---|
+| Pioche | Mine ouest | Éboulements |
+| Clé du tombeau | Tombeau des montagnes | Temple de la forêt |
+| Bottes d'obsidienne | Temple | Lave du volcan |
+| Double saut | Ruines célestes | Pont antique brisé |
+| Scaphandre | Station de recherche | Nage profonde, gaz du marais |
+| Bâton de rayon | Phare englouti | Fonte de l'iceberg |
 
-Le script est prévu pour être exécuté dans Blender. Il écrit les textures, reconstruit les cinq collections de décor, sauvegarde les deux `.blend`, puis exporte :
+Fin : le Cœur du monde, le mage noir, et un choix tragique.
 
-- `env_bridge.glb`
-- `env_castle.glb`
-- `env_wilds.glb`
-- `env_hell.glb`
-- `env_expansion.glb`
-
-Après modification du script ou du `.blend`, régénérer les GLB puis relancer le jeu.
-
-## Architecture gameplay
-
-- `src/game/engine.ts` — boucle principale, combat, caméra, interactions, chargement monde.
-- `src/game/blenderWorld.ts` — chargement et adaptation visuelle des GLB Blender.
-- `src/game/worldLayout.ts` — colliders, interactables, positions ennemies.
-- `src/game/physics.ts` — capsule joueur, rampes, anti-tunneling, hazards.
-- `src/game/rules.ts` — règles combat, checkpoints, zones, progression.
-- `src/game/levelData.ts` — données et overrides de l'éditeur de niveau.
-
-Important : si un mesh structurel Blender bouge, synchroniser son collider dans `worldLayout.ts`. Les meshes structurels portent `collider_id`; les petits détails statiques sont fusionnés pour limiter les draw calls.
+**Sauvegarde automatique** toutes les 3 secondes (`localStorage`) : reliques, destructibles brisés, checkpoint. Reprendre là où on était après rechargement. Bouton reset sur l'écran titre.
 
 ## Contrôles
 
-- ZQSD / WASD ou flèches : déplacement
+- ZQSD / WASD / flèches : déplacement
 - Shift : sprint
-- Espace : saut
+- Espace : saut / double saut (relique)
+- Ctrl : s'accroupir
 - E : interagir
-- Clic gauche : bouclier
-- Clic droit : attaque arme droite
-- Molette : changer d'arme débloquée
-- Tab dans l'éditeur : tester / caméra libre
+- Clic droit : attaque — Clic gauche : bouclier
+- 1-5 ou molette : épée, masse (proto), baguette de feu, pioche, bâton de rayon
+- Sauter sur la fenêtre de la chambre la brise — raccourci hors de la tour
+
+## Éditeur de niveau
+
+Deux boutons sur l'écran titre : **Éditeur Proto** et **Éditeur Aventure** (lui aussi verrouillé par le prototype).
+
+- Déplacer/remplacer/supprimer les ennemis, ajouter depuis la palette
+- Poser des décors solides (rochers, blocs, tonneaux, torches)
+- Bascule de monde en direct, sauvegarde par monde dans `localStorage`
+- Tab : playtest / caméra libre — brouillard réduit en édition
+
+Limite : les meshes structurels (falaises, bâtiments GLB) ne sont pas éditables — leurs colliders ne suivraient pas.
+
+## Pipeline Blender
+
+**Prototype** : `tools/build_blender_assets.py` → `env_bridge/castle/wilds/hell/expansion.glb`.
+
+**Aventure** :
+
+```bash
+npx tsx tools/export_ph_layout.ts   # exporte les colliders vers tools/ph_layout_export.json
+```
+
+puis exécuter `tools/ph_blender_gen.py` dans Blender avec `PROJECT_ROOT` pointant vers la racine — produit les `public/assets/env/ph_*.glb` et `ph_world.blend`. Textures pixel art partagées dans `assets/blender/textures/`.
+
+Contrats GLB : `destr_<id>` destructibles, `item_<id>` pickups, `door_<id>` portes, `collider_id` sur les meshes structurels. Si un mesh structurel bouge, synchroniser son collider — sinon mur invisible ou trou.
+
+## Architecture
+
+- `src/game/engine.ts` — boucle, combat, caméra, interactions, sauvegarde
+- `src/game/princehouse/phLayout.ts` — colliders, items, destructibles de l'aventure
+- `src/game/princehouse/phBlenderWorld.ts` — chargement GLB aventure
+- `src/game/worldLayout.ts` — layout du prototype
+- `src/game/physics.ts` — capsule joueur, rampes, anti-tunneling, hazards
+- `src/game/levelData.ts` — données de l'éditeur par monde
+- `tools/full_playthrough.ts` — harnais de traversée complète sans téléportation
 
 ## Audio
 
-- Musique d exploration : `public/assets/audio/wind-through-silent-bells.mp3`
-- Effets sonores : synthèse procédurale Web Audio dans `src/game/audio.ts`, aucun fichier d effet externe.
-- Pour remplacer la musique, déposer un autre MP3 au même nom ou modifier le chemin dans `src/game/audio.ts`.
-- Avant distribution publique, vérifier les droits/licence du morceau utilisé.
-
-## Pour les créateurs et agents IA
-
-Le projet est volontairement lisible par zones. Un agent peut modifier ou remplacer une collection Blender (`ENV_Bridge`, `ENV_Castle`, `ENV_Wilds`, `ENV_Hell`, `ENV_Expansion`), réexporter son GLB, puis ajuster les colliders et spawns TypeScript. Les tests dans `src/game/game.test.ts` servent de filet de sécurité pour les collisions, le knockback, les rampes, le précipice océanique et la progression.
+Musique : `public/assets/audio/wind-through-silent-bells.mp3`. Effets : synthèse Web Audio procédurale (`src/game/audio.ts`), aucun fichier externe.

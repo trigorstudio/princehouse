@@ -45,6 +45,7 @@ function prepareMaterial(
 ) {
   if (seen.has(material.uuid)) return;
   seen.add(material.uuid);
+  material.side = THREE.DoubleSide;
   if ('flatShading' in material) {
     (material as THREE.MeshStandardMaterial).flatShading = true;
   }

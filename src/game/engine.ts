@@ -7,9 +7,14 @@ import {
   createCrowModel,
   createFireSlugModel,
   createMaceViewModel,
-  createMiniBossModel,
+  createMiniBossModel, createDemonModel, createBlackmageModel,
+  createPickaxeViewModel,
   createPlayerSpawnMarkerModel,
   createPropModel,
+  createRayStaffViewModel,
+  createBoomerangViewModel,
+  createBowViewModel,
+  createArrowMesh,
   createSkeletonModel,
   createShieldViewModel,
   createStaffViewModel,
@@ -20,6 +25,17 @@ import {
 import { buildWorldCoreScene, type BuiltWorld } from './worldBuilder';
 import { disposeBlenderEnvironment, loadBlenderEnvironment } from './blenderWorld';
 import { buildEnemySpawns, buildInteractables, type EnemySpawnSpec } from './worldLayout';
+import { buildPhDataOnly, disposePhWorld, type BuiltPhWorld } from './princehouse/phBuilder';
+import { loadPhGlbWorld } from './princehouse/phBlenderWorld';
+import { detectPhZone, getPhFootstepSurface, PH_BOW_CHEST, PH_PLAYER_SPAWN } from './princehouse/phLayout';
+import {
+  createInitialPhProgression,
+  PH_CHECKPOINT_POSITIONS,
+  PH_ITEM_META,
+  PH_ZONE_FOG_COLORS,
+  PH_ZONE_LABELS,
+  type PhZoneId,
+} from './princehouse/phTypes';
 import {
   buildEffectiveEnemySpawns,
   buildPropCollider,
@@ -32,6 +48,8 @@ import {
   parseLevelData,
   saveLevelDataToStorage,
   serializeLevelData,
+  PH_LEVEL_STORAGE_KEY,
+  LEVEL_STORAGE_KEY,
   type CustomLevelData,
 } from './levelData';
 import {
@@ -42,10 +60,20 @@ import {
   hasArrowMovementKey,
 } from './controls';
 import {
+  AERIAL_HIT_BOUNCE_VELOCITY,
+  AERIAL_HIT_CHAIN_WINDOW,
+  ATTACK_STEP_DURATION,
   BLOCK_SPEED,
   CHECKPOINT_POSITIONS,
-  HELL_PIT_FALL_DURATION,
+  DIVE_ATTACK_DOWNWARD_ACCEL,
+  DIVE_ATTACK_FALL_SPEED,
+  DIVE_ATTACK_GROUND_HOLD_DURATION,
+  DIVE_ATTACK_HORIZONTAL_CONTROL,
+  DIVE_ATTACK_RADIUS,
+  DIVE_ATTACK_SLOW_DURATION,
+  DIVE_ATTACK_SLOW_MULTIPLIER,
   LUNGE_DURATION,
+  LUNGE_LANDING_DURATION,
   LUNGE_SPEED,
   MACE_BASE_DAMAGE,
   MACE_LUNGE_DAMAGE,
@@ -55,6 +83,9 @@ import {
   WALK_SPEED,
   ZONE_LABELS,
   calculateIncomingDamage,
+  computeAttackStepVelocity,
+  computeDiveAttackDamage,
+  computeLungeLandingSlideVelocity,
   computeMeleeImpactImpulse,
   createInitialPlayerCombat,
   createInitialProgression,
@@ -68,6 +99,9 @@ import {
   tryConsumeFireballMana,
 } from './rules';
 import {
+  CROUCH_EYE_HEIGHT,
+  PLAYER_HEIGHT,
+  CROUCH_HEIGHT,
   EYE_HEIGHT,
   PLAYER_RADIUS,
   distanceSq3D,
@@ -75,11 +109,14 @@ import {
   isInCaveTrapPit,
   isInOceanWater,
   isStandingInHellLava,
+  rayIntersectAabb,
+  rayIntersectSphere,
   resolveEnemyCollision,
   resolvePlayerPhysics,
 } from './physics';
 import type {
   AabbBox,
+  BoxActivationState,
   EditorMarker,
   EditorMode,
   EditorStroke,
@@ -90,14 +127,20 @@ import type {
   HudSnapshot,
   InteractableItem,
   KeyboardLayout,
+  PhProgression,
   PlayerCombatState,
   ProgressionState,
   PropKind,
   RightHandWeapon,
   SelectedEditorEntity,
   Vec3,
+  WorldMode,
   ZoneId,
 } from './types';
+
+type ProtoInventory = Pick<ProgressionState, 'hasMagicStaff' | 'hasMace' | 'hasBoomerang'>;
+
+const PROTO_INVENTORY_STORAGE_KEY = 'ph_proto_inventory_v1';
 
 interface ActiveEnemy {
   spec: EnemySpawnSpec & { isDefault?: boolean; rotationY?: number };
@@ -109,7 +152,9 @@ interface ActiveEnemy {
   state: EnemyActionState;
   stateTimer: number;
   cooldown: number;
+  attackDelayTimer: number;
   hitFlashTimer: number;
+  hitFlashActive: boolean;
   deathTimer: number;
   yaw: number;
   grounded: boolean;
@@ -179,8 +224,28 @@ export class QueensDomainEngine {
 
   private phase: GamePhase = 'title';
   private keyboardLayout: KeyboardLayout = 'azerty';
+  /** Debug : invincibilité pour les tests (activable via window.__engine.godMode) */
+  public godMode = false;
+  private worldMode: WorldMode = 'niveau0';
   private progression: ProgressionState = createInitialProgression();
+  private phProgression: PhProgression = createInitialPhProgression();
+  private phWorld: BuiltPhWorld | null = null;
   private combat: PlayerCombatState = createInitialPlayerCombat();
+  private activeNoteId: string | null = null;
+  private airJumpsUsed = 0;
+  private oxygen = 100;
+  private playerInWater = false;
+  private playerUnderwater = false;
+  private hazardDamageTimer = 0;
+  private rayBeamTimer = 0;
+  private phEnding: 'take' | 'leave' | null = null;
+  private phCine: { mode: 'sit' | 'bed'; t: number } | null = null;
+  private cineRoll = 0;
+  private phFade = 0;
+  private phAshTimer = 0;
+  private phFlashes: { mat: { emissiveIntensity: number }; t: number }[] = [];
+  private rayBeamMesh: THREE.Mesh | null = null;
+  private discoveredSpots = new Set<string>();
 
   // Player kinematics
   private playerPos = new THREE.Vector3(0, 0, 2);
@@ -197,6 +262,7 @@ export class QueensDomainEngine {
   private trauma = 0;
   private hitstopTimer = 0;
   private lavaBurnCooldown = 0;
+  private hellGraceTimer = 0;
   private elapsedSec = 0;
 
   // Viewmodel rig attached to camera
@@ -204,22 +270,56 @@ export class QueensDomainEngine {
   private swordRig: THREE.Group;
   private maceRig: THREE.Group;
   private staffRig: THREE.Group;
+  private pickaxeRig: THREE.Group;
+  private raystaffRig: THREE.Group;
+  private boomerangRig!: THREE.Group;
+  private boomerang!: { active: boolean; returning: boolean; mesh: THREE.Mesh; pos: THREE.Vector3; vel: THREE.Vector3; traveled: number; hitIds: Set<number> };
+  private bowRig!: THREE.Group;
+  /** Flèches de l'arc (pool de projectiles). */
+  private arrows: Array<{ mesh: THREE.Group; pos: THREE.Vector3; vel: THREE.Vector3; traveled: number; stuck: number }> = [];
+  /** Portée des flèches : 2× les 14 m parcourus par le boomerang. */
+  private static readonly BOW_RANGE = 28;
+  /** Coffre du chasseur (arc) dans les plaines : couvercle animé. */
+  private bowChestLid: THREE.Group | null = null;
+  private bowChestLidAngle = 0;
   private shieldRig: THREE.Group;
   private rightSwingTimer = 0;
   private rightSwingDuration = 0.28;
   private rightSwingCooldown = 0;
   private swordHitDelivered = false;
+  private meleeHitLanded = false;
+  private attackStepTimer = 0;
+  private attackStepYaw = 0;
   private shieldRaiseAlpha = 0;
 
   // Input & sprint/lunge state
   private pressedKeys = new Set<string>();
+  private crouching = false;
+  private eyeHeightSmooth = EYE_HEIGHT;
   private leftMouseHeld = false;
   private sprintLockedUntilRelease = false;
+  private straightRunTimer = 0;
+  private sprintBoost = 1;
+  private prevCamYaw = 0;
+  private prevCamPitch = 0;
   private lungeTimer = 0;
+  private lungeArmed = false;
+  private groundedSince = 0;
   private lungeDirX = 0;
   private lungeDirZ = 0;
   private isLungeStrike = false;
   private lungeAnimActive = false;
+  private lungeWasAirborne = false;
+  private lungeLandingTimer = 0;
+  private lungeLandingStartX = 0;
+  private lungeLandingStartZ = 0;
+  private aerialBounceTimer = 0;
+  private diveAttackActive = false;
+  private diveAttackHitEnemyIds = new Set<string>();
+  private diveAttackDamage = 0;
+  private diveAttackDidHit = false;
+  private diveAttackGroundHoldTimer = 0;
+  private diveAttackSlowTimer = 0;
   private pointerLocked = false;
   private ignoreNextMouseMove = false;
   private isDraggingLook = false;
@@ -272,11 +372,13 @@ export class QueensDomainEngine {
   private bannerTimer = 0;
   private drawbridgeHintShown = false;
   private currentZone: ZoneId = 'bridge';
+  private currentPhZone: PhZoneId = 'ph_tower';
 
   // Loop & timers
   private frameId = 0;
   private lastTime = 0;
   private hudSyncTimer = 0;
+  private phSaveTimer = 0;
   private disposed = false;
   private resizeObserver: ResizeObserver;
 
@@ -353,16 +455,47 @@ export class QueensDomainEngine {
     this.swordRig = createSwordViewModel();
     this.maceRig = createMaceViewModel(this.textures);
     this.staffRig = createStaffViewModel(this.textures);
+    this.pickaxeRig = createPickaxeViewModel(this.textures);
+    this.raystaffRig = createRayStaffViewModel(this.textures);
+    this.boomerangRig = createBoomerangViewModel();
+    this.bowRig = createBowViewModel();
     this.shieldRig = createShieldViewModel(this.textures);
     this.maceRig.visible = false;
     this.staffRig.visible = false;
+    this.pickaxeRig.visible = false;
+    this.raystaffRig.visible = false;
+    this.boomerangRig.visible = false;
+    this.bowRig.visible = false;
 
     this.swordRig.position.set(0.38, -0.34, -0.58);
     this.maceRig.position.set(0.41, -0.38, -0.58);
     this.staffRig.position.set(0.38, -0.4, -0.62);
+    this.pickaxeRig.position.set(0.4, -0.38, -0.58);
+    this.raystaffRig.position.set(0.38, -0.4, -0.62);
+    this.boomerangRig.position.set(0.4, -0.36, -0.55);
+    this.bowRig.position.set(0.36, -0.4, -0.68);
+    this.bowRig.scale.setScalar(0.82);
     this.shieldRig.position.set(-0.42, -0.34, -0.54);
-    this.viewModelRoot.add(this.swordRig, this.maceRig, this.staffRig, this.shieldRig);
+    this.viewModelRoot.add(this.swordRig, this.maceRig, this.staffRig, this.pickaxeRig, this.raystaffRig, this.boomerangRig, this.bowRig, this.shieldRig);
+    const boomerangMesh = new THREE.Mesh(
+      new THREE.TorusGeometry(0.22, 0.05, 4, 10, Math.PI * 1.2),
+      new THREE.MeshStandardMaterial({ color: 0xc8a860, emissive: 0x201005, roughness: 0.6, flatShading: true }),
+    );
+    boomerangMesh.visible = false;
+    this.scene.add(boomerangMesh);
+    this.boomerang = { active: false, returning: false, mesh: boomerangMesh, pos: new THREE.Vector3(), vel: new THREE.Vector3(), traveled: 0, hitIds: new Set() };
     this.camera.add(this.viewModelRoot);
+
+    // Ray beam visual (thin stretched box, flashed on hitscan shots)
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0x7ce8ff,
+      transparent: true,
+      opacity: 0.85,
+      fog: false,
+    });
+    this.rayBeamMesh = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 1), beamMat);
+    this.rayBeamMesh.visible = false;
+    this.scene.add(this.rayBeamMesh);
 
     // Pooled Fireball projectiles (4 slots)
     const fbGeo = new THREE.OctahedronGeometry(0.24, 0);
@@ -442,9 +575,18 @@ export class QueensDomainEngine {
       this.renderer.compile(this.scene, this.camera);
     }
 
+    if (new URLSearchParams(window.location.search).has('mute')) this.sound.setMuted(true);
+    this.sound.startTitleMusic();
     this.lastTime = performance.now();
     this.pushHudSnapshot();
     this.scheduleNextFrame();
+  }
+
+  private blenderRoots: THREE.Object3D[] = [];
+
+  /** Le monde proto (et son ocean geant) ne doit jamais etre visible en mode aventure. */
+  private applyBlenderRootsVisibility() {
+    for (const root of this.blenderRoots) root.visible = !this.isPh();
   }
 
   private async installBlenderEnvironment() {
@@ -454,6 +596,8 @@ export class QueensDomainEngine {
         disposeBlenderEnvironment(result);
         return;
       }
+      this.blenderRoots = result.roots;
+      this.applyBlenderRootsVisibility();
       this.world.terrainMeshes.push(...result.terrainMeshes);
       this.world.worldObjects.push(...result.worldObjects);
       this.world.disposables.push(...result.disposables);
@@ -524,7 +668,12 @@ export class QueensDomainEngine {
     this.customPropMeshes.clear();
     this.propTerrainMeshes = [];
     this.editorTorchFlames = [];
-    this.activeColliders = this.world.colliders.map((c) => ({ ...c }));
+    // Colliders de base selon le monde, puis props de l'éditeur dans les deux cas
+    this.activeColliders = this.isPh()
+      ? this.phWorld
+        ? this.phWorld.colliders.map((c) => ({ ...c }))
+        : []
+      : this.world.colliders.map((c) => ({ ...c }));
 
     this.applyWorldObjectOverrides();
 
@@ -563,10 +712,15 @@ export class QueensDomainEngine {
     }
     this.enemies = [];
 
-    const specs = buildEffectiveEnemySpawns(buildEnemySpawns(), this.levelData);
+    const specs: Array<EnemySpawnSpec & { isDefault?: boolean; rotationY?: number }> = this.isPh()
+      ? buildEffectiveEnemySpawns(this.phWorld?.enemySpawns ?? [], this.levelData)
+      : buildEffectiveEnemySpawns(buildEnemySpawns(), this.levelData);
     for (const spec of specs) {
       // Do not respawn mini-boss if already defeated permanently in regular play
-      if (spec.kind === 'miniboss' && this.progression.miniBossDefeated) {
+      if (!this.isPh() && spec.kind === 'miniboss' && this.progression.miniBossDefeated) {
+        continue;
+      }
+      if (spec.kind === 'demon' && (this.isPh() ? this.phProgression.miniBossDefeated : this.progression.demonDefeated)) {
         continue;
       }
       let group: THREE.Group;
@@ -574,6 +728,7 @@ export class QueensDomainEngine {
       else if (spec.kind === 'crow') group = createCrowModel();
       else if (spec.kind === 'bat') group = createBatModel();
       else if (spec.kind === 'miniboss') group = createMiniBossModel(this.textures);
+      else if (spec.kind === 'demon') group = spec.id === 'ph_demon_xl' ? createBlackmageModel(this.textures) : createDemonModel(this.textures);
       else group = createFireSlugModel(this.textures);
 
       const initialYaw = spec.rotationY ?? 0;
@@ -584,6 +739,11 @@ export class QueensDomainEngine {
         child.userData.editorEnemyId = spec.id;
       });
       this.scene.add(group);
+      if (spec.kind === 'demon') {
+        const bs = spec.id === 'ph_demon_xl' ? 1.5 : 1;
+        group.scale.setScalar(bs);
+        group.userData.bossScale = bs;
+      }
 
       this.enemies.push({
         spec,
@@ -595,7 +755,9 @@ export class QueensDomainEngine {
         state: 'patrol',
         stateTimer: 0,
         cooldown: Math.random() * 0.8,
+        attackDelayTimer: 0,
         hitFlashTimer: 0,
+        hitFlashActive: false,
         deathTimer: 0,
         yaw: initialYaw,
         grounded: true,
@@ -639,18 +801,30 @@ export class QueensDomainEngine {
   }
 
   private onContextMenu = (e: MouseEvent) => {
-    if (this.phase === 'playing' || this.phase === 'editor') {
-      e.preventDefault();
-    }
+    e.preventDefault();
   };
 
   private resetInputStates() {
     this.pressedKeys.clear();
+    if (this.editorTool === 'marker' || this.editorTool === 'draw') {
+      this.editorTool = 'select';
+    }
     this.leftMouseHeld = false;
     this.sprintLockedUntilRelease = false;
     this.lungeTimer = 0;
+    this.lungeArmed = false;
+    this.groundedSince = 0;
     this.isLungeStrike = false;
+    this.meleeHitLanded = false;
     this.lungeAnimActive = false;
+    this.lungeWasAirborne = false;
+    this.lungeLandingTimer = 0;
+    this.aerialBounceTimer = 0;
+    this.diveAttackActive = false;
+    this.diveAttackHitEnemyIds.clear();
+    this.diveAttackDidHit = false;
+    this.diveAttackGroundHoldTimer = 0;
+    this.diveAttackSlowTimer = 0;
     this.combat.isBlocking = false;
     this.combat.isSprinting = false;
     this.isDraggingLook = false;
@@ -688,6 +862,150 @@ export class QueensDomainEngine {
     return this.phase === 'editor' && this.editorMode === 'freecam';
   }
 
+  // ==========================================================================
+  // Prince House world mode helpers
+  // ==========================================================================
+
+  private isPh(): boolean {
+    return this.worldMode === 'princehouse';
+  }
+
+  private levelStorageKey(): string {
+    return this.isPh() ? PH_LEVEL_STORAGE_KEY : LEVEL_STORAGE_KEY;
+  }
+
+  private ensurePhWorld() {
+    if (!this.phWorld) {
+      this.phWorld = buildPhDataOnly(this.scene);
+      this.buildPhBowChest();
+      void loadPhGlbWorld(this.phWorld)
+        .then(() => {
+          this.applyPhRestoredVisuals();
+          this.rebuildCustomPropsAndColliders();
+        })
+        .catch((err) => console.warn('[ph] chargement GLB échoué', err));
+    }
+  }
+
+  /**
+   * Coffre du chasseur (plaines) : construit en procédural — bois + ferrures —
+   * avec un couvercle sur charnière qui s'ouvre quand l'arc a été récupéré.
+   */
+  private buildPhBowChest() {
+    if (!this.phWorld || this.bowChestLid) return;
+    const g = new THREE.Group();
+    g.position.set(PH_BOW_CHEST.x, PH_BOW_CHEST.y, PH_BOW_CHEST.z);
+    g.rotation.y = 0.35;
+    const wood = new THREE.MeshStandardMaterial({ color: 0x6b4a2a, roughness: 0.85, flatShading: true });
+    const iron = new THREE.MeshStandardMaterial({ color: 0x3a3a3a, metalness: 0.6, roughness: 0.5, flatShading: true });
+    const gold = new THREE.MeshStandardMaterial({ color: 0xc8a860, metalness: 0.7, roughness: 0.35, flatShading: true });
+
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.6, 0.85), wood);
+    base.position.y = 0.3;
+    g.add(base);
+    for (const x of [-0.45, 0.45]) {
+      const band = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.62, 0.9), iron);
+      band.position.set(x, 0.3, 0);
+      g.add(band);
+    }
+
+    const lid = new THREE.Group();
+    lid.position.set(0, 0.6, -0.42); // charnière côté fond
+    const lidMesh = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.26, 0.88), wood);
+    lidMesh.position.set(0, 0.13, 0.42);
+    lid.add(lidMesh);
+    for (const x of [-0.45, 0.45]) {
+      const band = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.28, 0.92), iron);
+      band.position.set(x, 0.13, 0.42);
+      lid.add(band);
+    }
+    const latch = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.18, 0.06), gold);
+    latch.position.set(0, 0.0, 0.88);
+    lid.add(latch);
+    g.add(lid);
+
+    this.phWorld.root.add(g);
+
+    this.bowChestLid = lid;
+    this.bowChestLidAngle = this.phProgression.hasBow ? -1.15 : 0;
+    lid.rotation.x = this.bowChestLidAngle;
+  }
+
+  /** Cache les meshes selon la progression restaurée (destructibles brisés, items ramassés). Idempotent. */
+  private applyPhRestoredVisuals() {
+    if (!this.phWorld) return;
+    for (const d of this.phWorld.destructibles) {
+      if (this.phProgression.dynamicFlags[d.tag]) {
+        const mesh = this.phWorld.destructibleMeshes.get(d.id);
+        if (mesh) mesh.visible = false;
+      }
+    }
+    const seal = this.phWorld.root.getObjectByName('ph_demon_seal');
+    if (seal) seal.visible = !this.phProgression.dynamicFlags['ph_demon_gate'];
+    const owned: Record<string, boolean> = {
+      pickaxe: this.phProgression.hasPickaxe,
+      templeKey: this.phProgression.hasTempleKey,
+      obsidianBoots: this.phProgression.hasObsidianBoots,
+      doubleJump: this.phProgression.hasDoubleJump,
+      divingSuit: this.phProgression.hasDivingSuit,
+      rayStaff: this.phProgression.hasRayStaff,
+    };
+    for (const it of this.phWorld.interactables) {
+      if (it.kind === 'ph_item' && it.phItem && owned[it.phItem]) {
+        const mesh = this.phWorld.pickupMeshes.get(it.id);
+        if (mesh) mesh.visible = false;
+      }
+    }
+    if (this.bowChestLid) {
+      this.bowChestLidAngle = this.phProgression.hasBow ? -1.15 : 0;
+      this.bowChestLid.rotation.x = this.bowChestLidAngle;
+    }
+  }
+
+  /** Progression utilisée par la physique (colliders dynamiques) selon le monde actif. */
+  private activeProg(): BoxActivationState {
+    return this.isPh() ? this.phProgression : this.progression;
+  }
+
+  /** Liste brute des interactables du monde actif, avant filtrage d'état. */
+  private baseInteractables(): InteractableItem[] {
+    if (this.isPh()) return this.phWorld?.interactables ?? [];
+    return this.interactables;
+  }
+
+  /** Interactables visibles/activables en tenant compte de la progression. */
+  private getActiveInteractables(): InteractableItem[] {
+    if (this.isPh()) {
+      const prog = this.phProgression;
+      return this.baseInteractables().filter((item) => {
+        if (item.kind === 'ph_item' && item.phItem) {
+          const owned: Record<string, boolean> = {
+            pickaxe: prog.hasPickaxe,
+            templeKey: prog.hasTempleKey,
+            obsidianBoots: prog.hasObsidianBoots,
+            doubleJump: prog.hasDoubleJump,
+            divingSuit: prog.hasDivingSuit,
+            rayStaff: prog.hasRayStaff,
+          };
+          if (owned[item.phItem]) return false;
+        }
+        if (item.kind === 'ph_door' && item.phDoorId && prog.dynamicFlags[item.phDoorId]) {
+          return false;
+        }
+        // Coffre du chasseur déjà pillé : plus de prompt
+        if (item.kind === 'ph_chest' && prog.hasBow) return false;
+        if (item.id === 'ph_end_bed' && !prog.dynamicFlags['ph_dead_world']) return false;
+        return true;
+      });
+    }
+    return this.interactables.filter((item) => {
+      if (item.id === 'cp_courtyard' && !this.progression.miniBossDefeated) return false;
+      if (item.id === 'drawbridge_lever' && this.progression.drawbridgeLowered) return false;
+      if (item.id === 'upper_chest' && this.progression.chestOpened) return false;
+      return true;
+    });
+  }
+
   private onKeyDown = (e: KeyboardEvent) => {
     const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
     if (activeTag === 'TEXTAREA' || activeTag === 'INPUT') {
@@ -695,6 +1013,10 @@ export class QueensDomainEngine {
     }
 
     const key = e.key.toLowerCase();
+    // Neutralise les raccourcis navigateur (Ctrl+D, Ctrl+S, Ctrl+F…) pendant le jeu
+    if ((e.ctrlKey || e.metaKey) && this.isPlayableActive()) {
+      e.preventDefault();
+    }
     if (
       key === ' ' ||
       e.code === 'Space' ||
@@ -722,11 +1044,13 @@ export class QueensDomainEngine {
 
     if (this.isFreecamActive()) {
       if (key === 'e') {
-        this.setEditorTool(this.editorTool === 'marker' ? 'select' : 'marker');
+        this.pressedKeys.add(key);
+        if (!e.repeat) this.setEditorTool('marker');
         return;
       }
       if (key === 'r') {
-        this.setEditorTool(this.editorTool === 'draw' ? 'select' : 'draw');
+        this.pressedKeys.add(key);
+        if (!e.repeat) this.setEditorTool('draw');
         return;
       }
       if (key === 'g') {
@@ -768,7 +1092,12 @@ export class QueensDomainEngine {
     if (!this.isPlayableActive()) return;
 
     if (key === ' ' || e.code === 'Space') {
-      this.jumpBufferTimer = 0.13;
+      // Double saut Prince House : une pression fraîche en plein air déclenche le saut aérien
+      if (!e.repeat && this.canAirJump()) {
+        this.performAirJump();
+      } else if (!e.repeat) {
+        this.jumpBufferTimer = 0.13;
+      }
     }
     if (key === 'e') {
       this.tryInteract();
@@ -788,6 +1117,26 @@ export class QueensDomainEngine {
       this.syncWeaponVisibility();
       this.pushHudSnapshot();
     }
+    if (key === '4' && this.progression.hasBoomerang && this.combat.rightWeapon !== 'boomerang') {
+      this.combat.rightWeapon = 'boomerang';
+      this.syncWeaponVisibility();
+      this.pushHudSnapshot();
+    }
+    if (key === '5' && this.isPh() && this.phProgression.hasPickaxe && this.combat.rightWeapon !== 'pickaxe') {
+      this.combat.rightWeapon = 'pickaxe';
+      this.syncWeaponVisibility();
+      this.pushHudSnapshot();
+    }
+    if (key === '6' && this.isPh() && this.phProgression.hasRayStaff && this.combat.rightWeapon !== 'raystaff') {
+      this.combat.rightWeapon = 'raystaff';
+      this.syncWeaponVisibility();
+      this.pushHudSnapshot();
+    }
+    if (key === '7' && this.isPh() && this.phProgression.hasBow && this.combat.rightWeapon !== 'bow') {
+      this.combat.rightWeapon = 'bow';
+      this.syncWeaponVisibility();
+      this.pushHudSnapshot();
+    }
     if (key === 'm') {
       this.toggleMute();
     }
@@ -801,6 +1150,13 @@ export class QueensDomainEngine {
   private onKeyUp = (e: KeyboardEvent) => {
     const key = e.key.toLowerCase();
     this.pressedKeys.delete(key);
+    if ((key === 'e' || key === 'r') && this.isFreecamActive()) {
+      const markerHeld = this.pressedKeys.has('e');
+      const drawHeld = this.pressedKeys.has('r');
+      if ((this.editorTool === 'marker' && !markerHeld) || (this.editorTool === 'draw' && !drawHeld)) {
+        this.setEditorTool(drawHeld ? 'draw' : markerHeld ? 'marker' : 'select');
+      }
+    }
     if (key === 'shift' || !e.shiftKey) {
       this.pressedKeys.delete('shift');
       this.sprintLockedUntilRelease = false;
@@ -1051,6 +1407,14 @@ export class QueensDomainEngine {
       this.progression.hasMagicStaff,
       e.deltaY,
       this.progression.hasMace,
+      this.isPh()
+        ? {
+            hasPickaxe: this.phProgression.hasPickaxe,
+            hasRayStaff: this.phProgression.hasRayStaff,
+            hasBoomerang: this.progression.hasBoomerang,
+            hasBow: this.phProgression.hasBow,
+          }
+        : { hasBoomerang: this.progression.hasBoomerang },
     );
     if (next !== this.combat.rightWeapon) {
       this.combat.rightWeapon = next;
@@ -1061,6 +1425,14 @@ export class QueensDomainEngine {
           ? 'Bâton Magique équipé'
           : next === 'mace'
           ? 'Massue Lourde équipée'
+          : next === 'boomerang'
+          ? 'Boomerang équipé'
+          : next === 'pickaxe'
+          ? 'Pioche équipée'
+          : next === 'raystaff'
+          ? 'Bâton de rayon équipé'
+          : next === 'bow'
+          ? 'Arc du chasseur équipé (portée ×2)'
           : 'Épée équipée',
         1.8,
       );
@@ -1072,6 +1444,10 @@ export class QueensDomainEngine {
     this.swordRig.visible = this.combat.rightWeapon === 'sword';
     this.maceRig.visible = this.combat.rightWeapon === 'mace';
     this.staffRig.visible = this.combat.rightWeapon === 'staff';
+    this.pickaxeRig.visible = this.combat.rightWeapon === 'pickaxe';
+    this.raystaffRig.visible = this.combat.rightWeapon === 'raystaff';
+    this.boomerangRig.visible = this.combat.rightWeapon === 'boomerang';
+    this.bowRig.visible = this.combat.rightWeapon === 'bow';
   }
 
   private resetWorldPropsAndProgression() {
@@ -1093,6 +1469,16 @@ export class QueensDomainEngine {
     this.world.leverGroup.userData.armPivot.rotation.x = this.leverAngle;
     this.world.chestGroup.userData.lidPivot.rotation.x = 0;
     this.world.chestGroup.userData.glowOrb.visible = false;
+    if (this.world.campfire) {
+      this.world.campfire.userData.flameGroup.visible = false;
+      this.world.campfire.userData.light.intensity = 0;
+    }
+    if (this.world.forestChest) {
+      this.world.forestChest.userData.lidPivot.rotation.x = 0;
+      this.world.forestChest.userData.glowOrb.visible = false;
+    }
+    this.boomerang.active = false;
+    this.boomerang.mesh.visible = false;
     this.world.bouldersGroup.visible = true;
     this.world.bossSealMesh.visible = true;
     this.world.courtyardBrazier.userData.flameGroup.visible = false;
@@ -1109,12 +1495,36 @@ export class QueensDomainEngine {
   }
 
   public startGame() {
+    this.worldMode = 'niveau0';
+    this.applyBlenderRootsVisibility();
+    this.levelData = loadSavedLevelData(this.levelStorageKey(), 'niveau0');
     this.resetWorldPropsAndProgression();
-    this.playerPos.set(
-      this.levelData.playerSpawn.x,
-      this.levelData.playerSpawn.y,
-      this.levelData.playerSpawn.z,
-    );
+    let restored = false;
+    try {
+      const raw = localStorage.getItem('proto_save_v1');
+      const data = raw ? JSON.parse(raw) : null;
+      if (data?.progression && !data.progression.hellRelicClaimed) {
+        this.progression = { ...this.progression, ...data.progression };
+        restored = true;
+      }
+    } catch {
+      // sauvegarde corrompue — nouvelle partie
+    }
+    if (restored) {
+      this.applyProtoRestoredVisuals();
+      this.spawnAllEnemies(); // respawn z uwzględnieniem flag (np. pokonany miniboss)
+      if (this.progression.hasMace) this.combat.rightWeapon = 'mace';
+      else if (this.progression.hasMagicStaff) this.combat.rightWeapon = 'staff';
+      this.syncWeaponVisibility();
+      const res = respawnAtActiveCheckpoint(this.combat, this.progression);
+      this.playerPos.set(res.spawnPos.x, res.spawnPos.y, res.spawnPos.z);
+    } else {
+      this.playerPos.set(
+        this.levelData.playerSpawn.x,
+        this.levelData.playerSpawn.y,
+        this.levelData.playerSpawn.z,
+      );
+    }
     this.playerVel.set(0, 0, 0);
     this.yaw = 0;
     this.pitch = 0;
@@ -1122,13 +1532,180 @@ export class QueensDomainEngine {
     document.body.dataset.state = 'playing';
     this.elapsedSec = 0;
     this.drawbridgeHintShown = false;
+    this.sound.stopTitleMusic();
+    this.sound.setBossMode(false);
     this.sound.startExplorationMusic();
-    this.showBanner('Grand Pont — Sautez à droite vers le sentier pour trouver le levier du pont-levis', 4.5);
+    this.showBanner(
+      restored
+        ? 'Le prototype reprend — reliques et progrès restaurés.'
+        : 'Grand Pont — Sautez à droite vers le sentier pour trouver le levier du pont-levis',
+      4.5,
+    );
     this.pushHudSnapshot();
   }
 
-  public startEditor() {
-    this.levelData = loadSavedLevelData();
+  /** Démarre la grande aventure Prince House : la chambre du prince, au sommet de la tour. */
+  /** Sauvegarde la progression aventure dans localStorage (objets, flags, checkpoint). */
+  private savePhProgression() {
+    if (this.phase !== 'playing' || !this.isPh()) return;
+    try {
+      localStorage.setItem('ph_save_v1', JSON.stringify({ progression: this.phProgression }));
+    } catch {
+      // quota ou navigation privée — silencieux
+    }
+  }
+
+  private readProtoInventory(): ProtoInventory {
+    const inventory: ProtoInventory = {
+      hasMagicStaff: false,
+      hasMace: false,
+      hasBoomerang: false,
+    };
+    const merge = (source: unknown) => {
+      if (!source || typeof source !== 'object') return;
+      const progression = source as Partial<ProtoInventory>;
+      inventory.hasMagicStaff ||= progression.hasMagicStaff === true;
+      inventory.hasMace ||= progression.hasMace === true;
+      inventory.hasBoomerang ||= progression.hasBoomerang === true;
+    };
+    try {
+      const raw = localStorage.getItem(PROTO_INVENTORY_STORAGE_KEY);
+      merge(raw ? JSON.parse(raw) : null);
+    } catch {
+      merge(null);
+    }
+    try {
+      const raw = localStorage.getItem('proto_save_v1');
+      merge(raw ? JSON.parse(raw)?.progression : null);
+    } catch {
+      merge(null);
+    }
+    return inventory;
+  }
+
+  private writeProtoInventory() {
+    try {
+      const inventory: ProtoInventory = {
+        hasMagicStaff: this.progression.hasMagicStaff,
+        hasMace: this.progression.hasMace,
+        hasBoomerang: this.progression.hasBoomerang,
+      };
+      localStorage.setItem(PROTO_INVENTORY_STORAGE_KEY, JSON.stringify(inventory));
+    } catch {
+      return;
+    }
+  }
+
+  /** Sauvegarde la progression du prototype (reliques, portes, destructibles, checkpoint). */
+  private saveProtoProgression() {
+    if (this.phase !== 'playing' || this.isPh()) return;
+    try {
+      localStorage.setItem('proto_save_v1', JSON.stringify({ progression: this.progression }));
+    } catch {
+      // quota ou navigation privée — silencieux
+    }
+    this.writeProtoInventory();
+  }
+
+  private applyProtoRestoredVisuals() {
+    const p = this.progression;
+    this.world.bouldersGroup.visible = !p.bouldersDestroyed;
+    this.world.bossSealMesh.visible = !p.miniBossDefeated;
+    if (p.miniBossDefeated) {
+      this.world.courtyardBrazier.userData.flameGroup.visible = true;
+      this.world.courtyardBrazier.userData.light.intensity = 3.5;
+    }
+    if (this.world.macePedestal.userData.maceObj) {
+      this.world.macePedestal.userData.maceObj.visible = !p.hasMace;
+    }
+    if (p.chestOpened) this.world.chestGroup.userData.glowOrb.visible = false;
+    if (p.campfireLit && this.world.campfire) {
+      this.world.campfire.userData.flameGroup.visible = true;
+      this.world.campfire.userData.light.intensity = 3.2;
+    }
+    if (p.hasBoomerang && this.world.forestChest) {
+      this.world.forestChest.userData.lidPivot.rotation.x = -1.9;
+      this.world.forestChest.userData.glowOrb.visible = true;
+    }
+    const protoSeal = this.scene.getObjectByName('hell_demon_gate');
+    if (protoSeal) protoSeal.visible = !p.demonDefeated;
+  }
+
+  private loadPhSave(): { progression: ReturnType<typeof createInitialPhProgression> } | null {
+    try {
+      const raw = localStorage.getItem('ph_save_v1');
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== 'object' || !data.progression) return null;
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  public startPrinceHouse() {
+    this.worldMode = 'princehouse';
+    this.applyBlenderRootsVisibility();
+    this.ensurePhWorld();
+    this.levelData = loadSavedLevelData(this.levelStorageKey(), 'prince');
+    const fresh = createInitialPhProgression();
+    const save = this.loadPhSave();
+    const restored = save?.progression ?? null;
+    this.phProgression = restored
+      ? { ...fresh, ...restored, dynamicFlags: { ...(restored.dynamicFlags ?? {}) } }
+      : fresh;
+    this.combat = createInitialPlayerCombat();
+    const protoInventory = this.readProtoInventory();
+    this.progression = createInitialProgression();
+    // la baguette de feu est acquise dans le prototype — le prince la conserve en aventure
+    this.progression.hasMagicStaff = protoInventory.hasMagicStaff;
+    this.progression.hasMace = protoInventory.hasMace;
+    this.progression.hasBoomerang = protoInventory.hasBoomerang;
+    this.discoveredSpots = new Set<string>();
+    this.destructibleHp = new Map<string, number>();
+    this.activeNoteId = null;
+    this.airJumpsUsed = 0;
+    this.oxygen = 100;
+    this.rayBeamTimer = 0;
+    if (this.rayBeamMesh) this.rayBeamMesh.visible = false;
+    for (const [, mesh] of this.phWorld?.destructibleMeshes ?? []) {
+      mesh.visible = true;
+    }
+    // état sauvegardé : destructibles déjà brisés invisibles, items déjà pris cachés
+    // (si le GLB est encore en chargement, applyPhRestoredVisuals sera rappelé à la fin du chargement)
+    if (restored) this.applyPhRestoredVisuals();
+
+    this.resetInputStates();
+    this.rebuildCustomPropsAndColliders();
+    this.spawnAllEnemies();
+    this.syncWeaponVisibility();
+
+    // Lancement depuis le titre (ou apres le proto) : toujours dans la chambre du prince.
+    // La progression est restauree, mais le point de depart est la chambre.
+    const spawnPos = PH_PLAYER_SPAWN;
+    this.playerPos.set(spawnPos.x, spawnPos.y + 0.05, spawnPos.z);
+    this.playerVel.set(0, 0, 0);
+    this.yaw = Math.PI; // face à la porte de la chambre, vers le sud
+    this.pitch = 0;
+    this.phase = 'playing';
+    document.body.dataset.state = 'playing';
+    this.elapsedSec = 0;
+    this.sound.stopTitleMusic();
+    this.sound.setBossMode(false);
+    this.sound.startExplorationMusic();
+    this.showBanner(
+      restored
+        ? 'Le voyage du Prince reprend — vos reliques sont intactes.'
+        : 'Chambre du Prince — Descendez de la tour. Quelque chose manque dans votre poitrine.',
+      5.5,
+    );
+    this.pushHudSnapshot();
+  }
+
+  public startEditor(mode: 'niveau0' | 'prince' = 'niveau0') {
+    this.worldMode = mode === 'prince' ? 'princehouse' : 'niveau0';
+    if (this.isPh()) this.ensurePhWorld();
+    this.levelData = loadSavedLevelData(this.levelStorageKey(), mode);
     this.resetWorldPropsAndProgression();
     this.phase = 'editor';
     this.editorMode = 'freecam';
@@ -1143,9 +1720,19 @@ export class QueensDomainEngine {
     this.freecamYaw = 0;
     this.freecamPitch = -0.35;
     document.body.dataset.state = 'editor';
+    this.sound.stopTitleMusic();
     this.sound.pauseExplorationMusic();
     this.showBanner('Éditeur de Niveau — Clic droit pour tourner · ZQSD/Espace/C voler · E Marqueur · R Dessin', 4.5);
     this.pushHudSnapshot();
+  }
+
+  /** Bascule l'éditeur sur l'autre monde — sauvegarde le niveau courant avant. */
+  public switchEditorWorld() {
+    if (this.phase !== 'editor') return;
+    saveLevelDataToStorage(this.levelData, this.levelStorageKey());
+    const next = this.isPh() ? 'niveau0' : 'prince';
+    this.startEditor(next);
+    this.showBanner(next === 'prince' ? 'Éditeur — Monde Aventure' : 'Éditeur — Monde Prototype', 2.8);
   }
 
   public setEditorMode(mode: EditorMode) {
@@ -1154,6 +1741,10 @@ export class QueensDomainEngine {
     if (mode === 'playtest') {
       this.combat = createInitialPlayerCombat();
       this.progression = createInitialProgression();
+      if (this.isPh()) {
+        this.phProgression = createInitialPhProgression();
+        this.oxygen = 100;
+      }
       if (this.levelData.startingWeapon === 'staff') {
         this.progression.hasMagicStaff = true;
         this.combat.rightWeapon = 'staff';
@@ -1194,6 +1785,9 @@ export class QueensDomainEngine {
   }
 
   public setEditorTool(tool: EditorTool) {
+    if ((tool === 'marker' && !this.pressedKeys.has('e')) || (tool === 'draw' && !this.pressedKeys.has('r'))) {
+      tool = 'select';
+    }
     this.editorTool = tool;
     this.pushHudSnapshot();
   }
@@ -1255,6 +1849,11 @@ export class QueensDomainEngine {
     this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
 
     const targets = [...this.world.terrainMeshes, ...this.propTerrainMeshes];
+    if (this.isPh() && this.phWorld) {
+      this.phWorld.root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh && obj.visible) targets.push(obj as THREE.Mesh);
+      });
+    }
     const hits = this.raycaster.intersectObjects(targets, true);
     if (hits.length > 0) {
       const h = hits[0];
@@ -1804,7 +2403,7 @@ export class QueensDomainEngine {
   }
 
   public saveEditorLevel(): string {
-    saveLevelDataToStorage(this.levelData);
+    saveLevelDataToStorage(this.levelData, this.levelStorageKey());
     this.showBanner('Niveau sauvegardé en JSON (localStorage) !', 2.8);
     this.pushHudSnapshot();
     return serializeLevelData(this.levelData);
@@ -1821,7 +2420,7 @@ export class QueensDomainEngine {
       return false;
     }
     this.levelData = parsed;
-    saveLevelDataToStorage(this.levelData);
+    saveLevelDataToStorage(this.levelData, this.levelStorageKey());
     this.selectedEntity = null;
     this.selectionBoxHelper.visible = false;
     this.rebuildCustomPropsAndColliders();
@@ -1832,8 +2431,8 @@ export class QueensDomainEngine {
   }
 
   public resetEditorLevel() {
-    clearSavedLevelData();
-    this.levelData = createDefaultLevelData();
+    clearSavedLevelData(this.levelStorageKey());
+    this.levelData = createDefaultLevelData(this.isPh() ? 'prince' : 'niveau0');
     this.selectedEntity = null;
     this.selectionBoxHelper.visible = false;
     this.rebuildCustomPropsAndColliders();
@@ -1863,9 +2462,128 @@ export class QueensDomainEngine {
 
   public closeNote() {
     if (this.phase !== 'note') return;
+    const wasEnding = this.activeNoteId === 'ph_ending_take' || this.activeNoteId === 'ph_ending_leave';
+    this.activeNoteId = null;
+    if (wasEnding) {
+      // fin atteinte — retour au titre, la sauvegarde aventure est effacée
+      localStorage.removeItem('ph_save_v1');
+      this.returnToTitle();
+      return;
+    }
     this.phase = 'playing';
     document.body.dataset.state = 'playing';
     this.pushHudSnapshot();
+  }
+
+  /** Epilogue monde mort : tous les ennemis meurent et tombent AU SOL (aeriens inclus). */
+  private killAllEnemiesToGround() {
+    for (const e of this.enemies) {
+      if (e.state !== 'dead') {
+        e.state = 'dead';
+        (e as unknown as { corpseKeep?: boolean }).corpseKeep = true;
+      }
+      let ground = -Infinity;
+      for (const box of this.activeColliders) {
+        if (e.pos.x >= box.minX && e.pos.x <= box.maxX &&
+            e.pos.z >= box.minZ && e.pos.z <= box.maxZ &&
+            box.maxY <= e.pos.y + 0.6 && box.maxY > ground) {
+          ground = box.maxY;
+        }
+      }
+      if (ground > -Infinity) e.pos.y = ground;
+    }
+  }
+
+  public choosePhEnding(choice: 'take' | 'leave') {
+    if (this.activeNoteId !== 'ph_heart_choice') return;
+    this.activeNoteId = null;
+    this.phase = 'playing';
+    document.body.dataset.state = 'playing';
+    this.phEnding = choice;
+    if (choice === 'take') {
+      this.phProgression.dynamicFlags['ph_dead_world'] = true;
+      this.killAllEnemiesToGround();
+      this.renderer.domElement.style.filter = 'saturate(0.45) brightness(0.82)';
+      this.showBanner('Ton coeur bat dans ta poitrine — mais le monde deperit. Rentre dormir dans ta tour.', 6.5);
+    } else {
+      this.phCine = { mode: 'sit', t: 0 };
+      this.showBanner("Le monde bat encore. Toi, tu t'eteins.", 5.0);
+    }
+    this.pushHudSnapshot();
+  }
+
+  private finishPhEnding() {
+    this.phCine = null;
+    this.cineRoll = 0;
+    this.eyeHeightSmooth = 1.62;
+    this.pitch = 0;
+    this.phFade = 0;
+    this.renderer.domElement.style.filter = '';
+    localStorage.removeItem('ph_save_v1');
+    this.returnToTitle();
+  }
+
+  private updatePhEpilogue(dt: number): boolean {
+    if (!this.isPh()) return false;
+    const deadWorld = !!this.phProgression.dynamicFlags['ph_dead_world'];
+    if (deadWorld) {
+      this.killAllEnemiesToGround();
+      if (this.renderer.domElement.style.filter === '') {
+        this.renderer.domElement.style.filter = 'saturate(0.45) brightness(0.82)';
+      }
+      this.phAshTimer -= dt;
+      if (this.phAshTimer <= 0) {
+        this.phAshTimer = 0.09;
+        const a = Math.random() * Math.PI * 2;
+        const r = 1.5 + Math.random() * 11;
+        this.emitParticles(
+          this.playerPos.x + Math.cos(a) * r,
+          this.playerPos.y + 4.5 + Math.random() * 3,
+          this.playerPos.z + Math.sin(a) * r,
+          2,
+          0x9a948c,
+          0.7,
+          2.4,
+        );
+      }
+    }
+    if (!this.phCine) return false;
+    this.phCine.t += dt;
+    const t = this.phCine.t;
+    const k = Math.min(1, dt * 2.1);
+    if (this.phCine.mode === 'sit') {
+      if (t < 2.4) {
+        this.playerPos.x = THREE.MathUtils.lerp(this.playerPos.x, 1000.4, k);
+        this.playerPos.z = THREE.MathUtils.lerp(this.playerPos.z, -205.7, k);
+        this.playerPos.y = THREE.MathUtils.lerp(this.playerPos.y, -12, Math.min(1, dt * 3));
+        this.yaw = Math.PI;
+      } else if (t < 3.8) {
+        this.eyeHeightSmooth = THREE.MathUtils.lerp(this.eyeHeightSmooth, 0.85, Math.min(1, dt * 3));
+      } else if (t < 5.2) {
+        const e = Math.min(1, (t - 3.8) / 1.4) ** 2;
+        this.cineRoll = e * 0.85;
+        this.eyeHeightSmooth = THREE.MathUtils.lerp(0.85, 0.35, e);
+        this.pitch = THREE.MathUtils.lerp(this.pitch, 0.3, Math.min(1, dt * 2));
+      } else {
+        this.phFade = Math.min(1, (t - 5.2) / 2.8);
+        this.pushHudSnapshot();
+        if (this.phFade >= 1) this.finishPhEnding();
+      }
+    } else {
+      if (t < 1.9) {
+        this.playerPos.x = THREE.MathUtils.lerp(this.playerPos.x, 997.1, k);
+        this.playerPos.z = THREE.MathUtils.lerp(this.playerPos.z, -37.7, k);
+        this.playerPos.y = THREE.MathUtils.lerp(this.playerPos.y, 12.05, k);
+        this.eyeHeightSmooth = THREE.MathUtils.lerp(this.eyeHeightSmooth, 0.55, k);
+        this.pitch = THREE.MathUtils.lerp(this.pitch, 1.15, Math.min(1, dt * 2.2));
+        this.yaw = THREE.MathUtils.lerp(this.yaw, Math.PI / 2, Math.min(1, dt * 2));
+      } else {
+        this.phFade = Math.min(1, (t - 1.9) / 3.0);
+        this.pushHudSnapshot();
+        if (this.phFade >= 1) this.finishPhEnding();
+      }
+    }
+    return true;
   }
 
   public returnToTitle() {
@@ -1875,21 +2593,38 @@ export class QueensDomainEngine {
     this.selectionBoxHelper.visible = false;
     document.body.dataset.state = 'title';
     this.sound.pauseExplorationMusic();
+    this.sound.startTitleMusic();
     this.resetInputStates();
     document.exitPointerLock?.();
     this.pushHudSnapshot();
   }
 
   public respawnFromDeath() {
-    const res = respawnAtActiveCheckpoint(this.combat, this.progression);
-    this.combat = res.combat;
-    this.resetInputStates();
-    this.playerPos.set(res.spawnPos.x, res.spawnPos.y, res.spawnPos.z);
-    this.playerVel.set(0, 0, 0);
-    this.yaw = 0;
-    this.pitch = 0;
-    if (res.respawnEnemies) {
+    if (this.isPh()) {
+      this.combat.hp = this.combat.maxHp;
+      this.combat.mana = this.combat.maxMana;
+      this.combat.isBlocking = false;
+      this.combat.isSprinting = false;
+      this.combat.deaths += 1;
+      this.oxygen = 100;
+      const cpPos = PH_CHECKPOINT_POSITIONS[this.phProgression.activeCheckpoint] ?? PH_CHECKPOINT_POSITIONS.ph_bedroom;
+      this.resetInputStates();
+      this.playerPos.set(cpPos.x, cpPos.y + 0.05, cpPos.z);
+      this.playerVel.set(0, 0, 0);
+      this.yaw = Math.PI;
+      this.pitch = 0;
       this.spawnAllEnemies();
+    } else {
+      const res = respawnAtActiveCheckpoint(this.combat, this.progression);
+      this.combat = res.combat;
+      this.resetInputStates();
+      this.playerPos.set(res.spawnPos.x, res.spawnPos.y, res.spawnPos.z);
+      this.playerVel.set(0, 0, 0);
+      this.yaw = 0;
+      this.pitch = 0;
+      if (res.respawnEnemies) {
+        this.spawnAllEnemies();
+      }
     }
     this.phase = 'playing';
     document.body.dataset.state = 'playing';
@@ -1909,16 +2644,96 @@ export class QueensDomainEngine {
     this.pushHudSnapshot();
   }
 
-  private showBanner(msg: string, duration = 2.8) {
+  private showBanner(msg: string, duration = 2.8, options?: { itemPickup?: boolean; important?: boolean }) {
+    if (this.phase !== 'editor' && !options?.itemPickup && !options?.important) return;
     this.bannerMessage = msg;
     this.bannerTimer = duration;
   }
 
+  private beginAttackStep() {
+    this.attackStepTimer = ATTACK_STEP_DURATION;
+    this.attackStepYaw = this.yaw;
+  }
+
+  private canChainDiveAttack(): boolean {
+    const weapon = this.combat.rightWeapon;
+    return (
+      this.aerialBounceTimer > 0 &&
+      !this.playerGrounded &&
+      !this.diveAttackActive &&
+      (weapon === 'sword' || weapon === 'mace' || weapon === 'pickaxe')
+    );
+  }
+
+  private beginDiveAttack() {
+    const weapon = this.combat.rightWeapon;
+    this.diveAttackActive = true;
+    this.diveAttackHitEnemyIds.clear();
+    this.diveAttackDidHit = false;
+    this.diveAttackDamage = computeDiveAttackDamage(weapon);
+    this.aerialBounceTimer = 0;
+    this.attackStepTimer = 0;
+    this.lungeTimer = 0;
+    this.lungeArmed = false;
+    this.lungeAnimActive = false;
+    this.lungeWasAirborne = false;
+    this.lungeLandingTimer = 0;
+    this.isLungeStrike = false;
+    this.diveAttackGroundHoldTimer = 0;
+    this.diveAttackSlowTimer = 0;
+    this.rightSwingDuration = 0.34;
+    this.rightSwingTimer = this.rightSwingDuration;
+    this.rightSwingCooldown = 0.42;
+    this.swordHitDelivered = true;
+    if (weapon === 'mace') this.sound.playMaceSwing();
+    else this.sound.playSwordSwing();
+    this.trauma = Math.min(1, this.trauma + 0.12);
+  }
+
+  private updateDiveAttackHits() {
+    if (!this.diveAttackActive) return;
+    const heavyMaceHit = this.combat.rightWeapon === 'mace';
+    for (const enemy of this.enemies) {
+      if (enemy.state === 'dead' || this.diveAttackHitEnemyIds.has(enemy.spec.id)) continue;
+      const dx = enemy.pos.x - this.playerPos.x;
+      const dz = enemy.pos.z - this.playerPos.z;
+      const horizDist = Math.hypot(dx, dz);
+      const dy = Math.abs((enemy.pos.y + 0.9) - (this.playerPos.y + 0.9));
+      if (horizDist <= DIVE_ATTACK_RADIUS && dy <= 2.05) {
+        this.diveAttackHitEnemyIds.add(enemy.spec.id);
+        this.diveAttackDidHit = true;
+        this.damageEnemy(enemy, this.diveAttackDamage, this.playerPos, heavyMaceHit ? 8.5 : 6.5, heavyMaceHit);
+      }
+    }
+  }
+
+  private finishDiveAttack() {
+    if (!this.diveAttackActive) return;
+    this.diveAttackActive = false;
+    this.diveAttackHitEnemyIds.clear();
+    this.rightSwingTimer = 0;
+    this.swordHitDelivered = true;
+    this.diveAttackGroundHoldTimer = DIVE_ATTACK_GROUND_HOLD_DURATION;
+    this.diveAttackSlowTimer = DIVE_ATTACK_SLOW_DURATION;
+    this.playerVel.x *= 0.25;
+    this.playerVel.z *= 0.25;
+    this.emitParticles(this.playerPos.x, this.playerPos.y + 0.16, this.playerPos.z, this.diveAttackDidHit ? 18 : 10, 0xbca98b, 4.8, 0.38);
+    this.trauma = Math.min(1, this.trauma + (this.diveAttackDidHit ? 0.18 : 0.08));
+    this.diveAttackDidHit = false;
+  }
+
   public triggerRightHandAction() {
-    if (!this.isPlayableActive() || this.rightSwingCooldown > 0) return;
+    if (!this.isPlayableActive()) return;
+    const chainDiveAttack = this.canChainDiveAttack();
+    if (this.rightSwingCooldown > 0 && !chainDiveAttack) return;
+    if (chainDiveAttack) {
+      this.beginDiveAttack();
+      return;
+    }
 
     const wasSprinting = this.isCurrentlySprinting();
     let triggeredLunge = false;
+    this.meleeHitLanded = false;
 
     const beginSprintLungeIfNeeded = () => {
       if (!wasSprinting) {
@@ -1933,6 +2748,8 @@ export class QueensDomainEngine {
       this.lungeDirX = dir.x;
       this.lungeDirZ = dir.z;
       this.lungeTimer = LUNGE_DURATION;
+      this.lungeLandingTimer = 0;
+      this.lungeArmed = true;
       this.isLungeStrike = true;
       this.lungeAnimActive = true;
       this.trauma = Math.min(1, this.trauma + 0.16);
@@ -1940,8 +2757,13 @@ export class QueensDomainEngine {
       triggeredLunge = true;
     };
 
+    const beginBasicAttackStepIfNeeded = () => {
+      if (!triggeredLunge) this.beginAttackStep();
+    };
+
     if (this.combat.rightWeapon === 'sword') {
       beginSprintLungeIfNeeded();
+      beginBasicAttackStepIfNeeded();
       this.rightSwingDuration = triggeredLunge ? 0.34 : 0.28;
       this.rightSwingTimer = this.rightSwingDuration;
       this.rightSwingCooldown = triggeredLunge ? 0.40 : 0.36;
@@ -1950,11 +2772,21 @@ export class QueensDomainEngine {
       if (triggeredLunge) this.pushHudSnapshot();
     } else if (this.combat.rightWeapon === 'mace') {
       beginSprintLungeIfNeeded();
+      beginBasicAttackStepIfNeeded();
       this.rightSwingDuration = triggeredLunge ? 0.48 : 0.44;
       this.rightSwingTimer = this.rightSwingDuration;
       this.rightSwingCooldown = triggeredLunge ? 0.58 : 0.54;
       this.swordHitDelivered = false;
       this.sound.playMaceSwing();
+      if (triggeredLunge) this.pushHudSnapshot();
+    } else if (this.combat.rightWeapon === 'pickaxe') {
+      beginSprintLungeIfNeeded();
+      beginBasicAttackStepIfNeeded();
+      this.rightSwingDuration = triggeredLunge ? 0.36 : 0.3;
+      this.rightSwingTimer = this.rightSwingDuration;
+      this.rightSwingCooldown = triggeredLunge ? 0.44 : 0.38;
+      this.swordHitDelivered = false;
+      this.sound.playSwordSwing();
       if (triggeredLunge) this.pushHudSnapshot();
     } else if (this.combat.rightWeapon === 'staff') {
       const cast = tryConsumeFireballMana(this.combat.mana, this.progression.hasMagicStaff);
@@ -1963,6 +2795,7 @@ export class QueensDomainEngine {
         return;
       }
       beginSprintLungeIfNeeded();
+      beginBasicAttackStepIfNeeded();
       this.combat.mana = cast.nextMana;
       this.rightSwingDuration = 0.24;
       this.rightSwingTimer = 0.24;
@@ -1970,7 +2803,399 @@ export class QueensDomainEngine {
       this.spawnFireball();
       this.sound.playFireballCast();
       this.pushHudSnapshot();
+    } else if (this.combat.rightWeapon === 'raystaff') {
+      if (this.combat.mana < 8) {
+        this.showBanner('Mana insuffisant !', 1.2);
+        return;
+      }
+      this.combat.mana -= 8;
+      beginBasicAttackStepIfNeeded();
+      this.rightSwingDuration = 0.22;
+      this.rightSwingTimer = 0.22;
+      this.rightSwingCooldown = 0.4;
+      this.fireRayBeam();
+      this.sound.playFireballCast();
+      this.pushHudSnapshot();
+    } else if (this.combat.rightWeapon === 'boomerang') {
+      if (this.boomerang.active) return;
+      this.throwBoomerang();
+      beginBasicAttackStepIfNeeded();
+      this.rightSwingDuration = 0.22;
+      this.rightSwingTimer = 0.22;
+      this.rightSwingCooldown = 0.45;
+      this.pushHudSnapshot();
+    } else if (this.combat.rightWeapon === 'bow') {
+      beginBasicAttackStepIfNeeded();
+      this.rightSwingDuration = 0.18;
+      this.rightSwingTimer = 0.18;
+      this.rightSwingCooldown = 0.5;
+      this.fireBow();
+      this.pushHudSnapshot();
     }
+  }
+
+  /**
+   * Tir à l'arc : flèche droite (légère gravité) qui porte 2× plus loin que le
+   * boomerang (BOW_RANGE = 28 m contre 14 m).
+   */
+  private fireBow() {
+    const dir = new THREE.Vector3(0, 0, -1).applyEuler(this.camera.rotation).normalize();
+    let arrow = this.arrows.find((a) => a.stuck <= 0 && a.mesh.visible === false);
+    if (!arrow) {
+      if (this.arrows.length >= 8) arrow = this.arrows[0];
+      else {
+        const mesh = createArrowMesh();
+        this.scene.add(mesh);
+        arrow = { mesh, pos: new THREE.Vector3(), vel: new THREE.Vector3(), traveled: 0, stuck: 0 };
+        this.arrows.push(arrow);
+      }
+    }
+    arrow.pos.copy(this.camera.position).addScaledVector(dir, 0.6);
+    arrow.vel.copy(dir).multiplyScalar(42);
+    arrow.traveled = 0;
+    arrow.stuck = 0;
+    arrow.mesh.position.copy(arrow.pos);
+    arrow.mesh.visible = true;
+    arrow.mesh.lookAt(arrow.pos.clone().add(arrow.vel));
+    this.sound.playBowShot();
+  }
+
+  private updateArrows(dt: number) {
+    for (const a of this.arrows) {
+      if (!a.mesh.visible) continue;
+      if (a.stuck > 0) {
+        a.stuck -= dt;
+        if (a.stuck <= 0) a.mesh.visible = false;
+        continue;
+      }
+      a.vel.y -= 5.5 * dt;
+      const step = a.vel.length() * dt;
+      a.pos.addScaledVector(a.vel, dt);
+      a.traveled += step;
+      a.mesh.position.copy(a.pos);
+      a.mesh.lookAt(_v1.copy(a.pos).add(a.vel));
+
+      // Ennemis
+      let hit = false;
+      for (const e of this.enemies) {
+        if (e.state === 'dead') continue;
+        if (a.pos.distanceTo(_v1.set(e.pos.x, e.pos.y + 1.0, e.pos.z)) < 1.25) {
+          this.damageEnemy(e, 34, a.pos, 5.0);
+          this.emitParticles(a.pos.x, a.pos.y, a.pos.z, 8, 0xd9d2bd, 4.0, 0.3);
+          hit = true;
+          break;
+        }
+      }
+      // Murs / sol
+      if (!hit) {
+        for (const box of this.activeColliders) {
+          if (!box.solid) continue;
+          if (box.tag && box.tag.startsWith('!') && this.phProgression.dynamicFlags[box.tag.slice(1)]) continue;
+          if (box.tag && !box.tag.startsWith('!') && this.phProgression.dynamicFlags[box.tag]) continue;
+          if (box.tag === 'boulders' && this.progression.bouldersDestroyed) continue;
+          if (box.tag === 'drawbridge_raised' && this.progression.drawbridgeLowered) continue;
+          if (box.tag === 'drawbridge_lowered' && !this.progression.drawbridgeLowered) continue;
+          if (box.tag === 'boss_gate' && this.progression.miniBossDefeated) continue;
+          if (box.tag === 'demon_gate' && this.progression.demonDefeated) continue;
+          if (box.tag === 'hell_demon_gate' && this.progression.demonDefeated) continue;
+          if (
+            a.pos.x >= box.minX - 0.12 && a.pos.x <= box.maxX + 0.12 &&
+            a.pos.y >= box.minY - 0.12 && a.pos.y <= box.maxY + 0.12 &&
+            a.pos.z >= box.minZ - 0.12 && a.pos.z <= box.maxZ + 0.12
+          ) {
+            this.emitParticles(a.pos.x, a.pos.y, a.pos.z, 5, 0xbfa77a, 3.0, 0.2);
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit || a.traveled >= QueensDomainEngine.BOW_RANGE) {
+        a.vel.set(0, 0, 0);
+        a.stuck = hit ? 3.5 : 0.6;
+      }
+    }
+  }
+
+  /** Lance le boomerang : file droit, revient au premier ennemi touché ou a distance max. */
+  private throwBoomerang() {
+    const b = this.boomerang;
+    b.active = true;
+    b.returning = false;
+    b.traveled = 0;
+    const dir = new THREE.Vector3(0, 0, -1).applyEuler(this.camera.rotation).normalize();
+    dir.y *= 0.35;
+    dir.normalize();
+    b.pos.copy(this.camera.position).addScaledVector(dir, 0.8);
+    b.vel.copy(dir).multiplyScalar(19);
+    b.mesh.position.copy(b.pos);
+    b.mesh.visible = true;
+    this.boomerangRig.visible = false;
+    this.sound.playFireballCast();
+  }
+
+  private updateBoomerang(dt: number) {
+    const b = this.boomerang;
+    if (!b.active) return;
+    const speed = 19;
+    b.mesh.rotation.z += dt * 24;
+    if (!b.returning) {
+      b.pos.addScaledVector(b.vel, dt);
+      b.traveled += speed * dt;
+      if (Math.random() < 0.5) this.emitParticles(b.pos.x, b.pos.y, b.pos.z, 1, 0xc8a860, 2.0, 0.2);
+      for (const e of this.enemies) {
+        if (e.state === 'dead') continue;
+        if (b.pos.distanceTo(_v1.set(e.pos.x, e.pos.y + 1.0, e.pos.z)) < 1.6) {
+          this.damageEnemy(e, 26, b.pos, 4.5);
+          b.returning = true;
+          break;
+        }
+      }
+      if (!b.returning) {
+        for (const box of this.activeColliders) {
+          if (box.tag && box.tag.startsWith('!') && this.phProgression.dynamicFlags[box.tag.slice(1)]) continue;
+          if (box.tag && !box.tag.startsWith('!') && this.phProgression.dynamicFlags[box.tag]) continue;
+          if (box.tag === 'boulders' && this.progression.bouldersDestroyed) continue;
+          if (box.tag === 'drawbridge_raised' && this.progression.drawbridgeLowered) continue;
+          if (box.tag === 'drawbridge_lowered' && !this.progression.drawbridgeLowered) continue;
+          if (box.tag === 'boss_gate' && this.progression.miniBossDefeated) continue;
+          if (box.tag === 'demon_gate' && this.progression.demonDefeated) continue;
+          if (box.tag === 'hell_demon_gate' && this.progression.demonDefeated) continue;
+          if (
+            b.pos.x >= box.minX - 0.15 && b.pos.x <= box.maxX + 0.15 &&
+            b.pos.y >= box.minY - 0.15 && b.pos.y <= box.maxY + 0.15 &&
+            b.pos.z >= box.minZ - 0.15 && b.pos.z <= box.maxZ + 0.15
+          ) {
+            b.returning = true;
+            break;
+          }
+        }
+      }
+      if (b.traveled > 14) b.returning = true;
+    } else {
+      _v1.copy(this.camera.position).sub(b.pos);
+      const d = _v1.length();
+      if (d < 1.1) {
+        b.active = false;
+        b.mesh.visible = false;
+        this.boomerangRig.visible = this.combat.rightWeapon === 'boomerang';
+        return;
+      }
+      _v1.normalize();
+      b.pos.addScaledVector(_v1, Math.min(speed * 1.35 * dt, d));
+    }
+    b.mesh.position.copy(b.pos);
+  }
+
+  /** Rayon hitscan du Bâton de rayon : touche ennemis, blocs de glace, et s'arrête sur les murs. */
+  private fireRayBeam() {
+    const dir = new THREE.Vector3(0, 0, -1).applyEuler(this.camera.rotation).normalize();
+    const origin = this.camera.position.clone();
+    const range = 30;
+
+    // Distance d'arrêt contre les colliders (test slab AABB)
+    let maxDist = range;
+    for (const box of this.activeColliders) {
+      if (!box.solid) continue;
+      // colliders dynamiques inactifs (glace fondue, porte ouverte…) : le rayon passe
+      if (box.tag && box.tag.startsWith('!') && this.phProgression.dynamicFlags[box.tag.slice(1)]) continue;
+      if (box.tag && !box.tag.startsWith('!') && this.phProgression.dynamicFlags[box.tag]) continue;
+      const t = rayIntersectAabb(origin, dir, box);
+      if (t !== null && t < maxDist) maxDist = t;
+    }
+
+    // Ennemis : sphère approchée le long du rayon
+    let hitEnemy: ActiveEnemy | null = null;
+    let enemyDist = maxDist;
+    for (const enemy of this.enemies) {
+      if (enemy.state === 'dead') continue;
+      _v1.copy(enemy.pos);
+      _v1.y += 0.9;
+      const t = rayIntersectSphere(origin, dir, _v1, 0.95);
+      if (t !== null && t < enemyDist) {
+        enemyDist = t;
+        hitEnemy = enemy;
+      }
+    }
+
+    // Destructibles de type glace (iceberg) — seul le rayon peut les fondre
+    let hitIce: { id: string; dist: number } | null = null;
+    if (this.phWorld) {
+      for (const d of this.phWorld.destructibles) {
+        if (this.phProgression.dynamicFlags[d.tag]) continue;
+        // Les colliders taggés sont la source de vérité de la forme : ils coïncident
+        // avec le visuel (un destructible peut en avoir plusieurs, ex. iceberg en
+        // tranches). La box destructible ne sert que de repli.
+        const cols = this.activeColliders.filter((b) => b.tag === d.tag);
+        let t: number | null = null;
+        if (cols.length > 0) {
+          for (const col of cols) {
+            const tc = rayIntersectAabb(origin, dir, col);
+            if (tc !== null && (t === null || tc < t)) t = tc;
+          }
+        } else {
+          const box: AabbBox = {
+            id: d.id,
+            minX: d.center.x - d.size.x / 2,
+            maxX: d.center.x + d.size.x / 2,
+            minY: d.center.y - d.size.y / 2,
+            maxY: d.center.y + d.size.y / 2,
+            minZ: d.center.z - d.size.z / 2,
+            maxZ: d.center.z + d.size.z / 2,
+            solid: true,
+          };
+          t = rayIntersectAabb(origin, dir, box);
+        }
+        // tolérance : le collider de l'iceberg coincide exactement avec la box du destructible
+        // (le rayon s'arrête sur le collider à la même distance — l'égalité doit compter comme un hit)
+        if (t !== null && t < Math.min(enemyDist, maxDist) + 0.06) {
+          if (d.requiredTool === 'raystaff') {
+            hitIce = { id: d.id, dist: t };
+          }
+        }
+      }
+    }
+
+    let hitDist = maxDist;
+    if (hitIce && hitIce.dist < hitDist) hitDist = hitIce.dist;
+    if (hitEnemy && enemyDist < hitDist) hitDist = enemyDist;
+    if (hitIce && hitEnemy && enemyDist < hitIce.dist) hitIce = null;
+
+    // Effets de impact
+    const impact = origin.clone().addScaledVector(dir, hitDist);
+    this.emitParticles(impact.x, impact.y, impact.z, 8, 0x7ce8ff, 4.0, 0.3);
+    if (hitDist >= maxDist - 0.01 && hitDist < range - 0.01) {
+      this.emitParticles(impact.x, impact.y, impact.z, 5, 0xbfa77a, 3.0, 0.25);
+    }
+
+    if (hitEnemy) {
+      this.damageEnemy(hitEnemy, 30, this.playerPos, 3.5);
+    } else if (hitIce) {
+      this.damageDestructible(hitIce.id, 1, 'raystaff');
+    }
+
+    // Visuel du rayon : boîte étirée de la caméra vers l'impact
+    if (this.rayBeamMesh) {
+      const beam = this.rayBeamMesh;
+      beam.visible = true;
+      const len = Math.max(0.5, hitDist - 0.6);
+      beam.scale.set(1, 1, len);
+      beam.position.copy(origin).addScaledVector(dir, 0.6 + len / 2);
+      beam.lookAt(impact);
+      this.rayBeamTimer = 0.12;
+    }
+  }
+
+  // ==========================================================================
+  // Prince House — destructibles (éboulements, icebergs) & double saut
+  // ==========================================================================
+
+  private destructibleHp = new Map<string, number>();
+
+  /** Flash blanc bref sur le mesh du destructible touché (feedback impact). */
+  private flashDestructibleMesh(id: string) {
+    const mesh = this.phWorld?.destructibleMeshes.get(id);
+    if (!mesh) return;
+    mesh.traverse((obj) => {
+      const m = obj as unknown as { isMesh?: boolean; material?: unknown; userData: Record<string, unknown> };
+      if (!m.isMesh || !m.material) return;
+      if (!m.userData.flashCloned) {
+        const src = Array.isArray(m.material) ? m.material[0] : m.material;
+        m.material = (src as { clone: () => unknown }).clone();
+        m.userData.flashCloned = true;
+      }
+      const mat = m.material as { emissive?: { setHex: (h: number) => void }; emissiveIntensity: number };
+      if (!mat.emissive) return;
+      mat.emissive.setHex(0xffffff);
+      mat.emissiveIntensity = 1;
+      const existing = this.phFlashes.find((f) => f.mat === mat);
+      if (existing) existing.t = 0.18;
+      else this.phFlashes.push({ mat, t: 0.18 });
+    });
+  }
+
+  /** Inflige des dégâts à un destructible si l'outil est le bon. Retourne true si touché. */
+  private damageDestructible(id: string, dmg: number, tool: 'pickaxe' | 'raystaff' | 'other' | 'impact'): boolean {
+    if (!this.phWorld) return false;
+    const d = this.phWorld.destructibles.find((dd) => dd.id === id);
+    if (!d || this.phProgression.dynamicFlags[d.tag]) return false;
+
+    // 'impact' = destructible par choc (fenêtre) : tout corps-à-corps ou impact la brise, sauf le rayon.
+    const toolOk = d.requiredTool === 'impact' ? tool !== 'raystaff' : d.requiredTool === tool;
+    if (!toolOk) {
+      const hint =
+        d.requiredTool === 'pickaxe'
+          ? 'Ces rochers sont trop durs — il faudrait une pioche.'
+          : 'Cette glace ne cède pas — il faudrait une source de chaleur intense.';
+      this.showBanner(hint, 2.6);
+      return true;
+    }
+
+    const cur = (this.destructibleHp.get(id) ?? d.hp) - dmg;
+    this.destructibleHp.set(id, cur);
+    this.sound.playSwordHit();
+    this.emitParticles(d.center.x, d.center.y, d.center.z, 10, d.kind === 'iceberg' || d.kind === 'window' ? 0x9fd4e8 : 0x8a7a68, 4.5, 0.4);
+    this.flashDestructibleMesh(id);
+
+    if (cur <= 0) {
+      this.phProgression.dynamicFlags[d.tag] = true;
+      const mesh = this.phWorld.destructibleMeshes.get(id);
+      if (mesh) mesh.visible = false;
+      this.sound.playExplosion();
+      this.trauma = Math.min(1, this.trauma + 0.3);
+      this.emitParticles(d.center.x, d.center.y, d.center.z, 26, d.kind === 'iceberg' || d.kind === 'window' ? 0x9fd4e8 : 0x8a7a68, 7.0, 0.7);
+      this.showBanner(d.destroyBanner, 4.2);
+      this.pushHudSnapshot();
+    }
+    return true;
+  }
+
+  /** Tente de frapper un destructible au corps-à-corps. Retourne true si un destructible était à portée. */
+  private tryMeleeDestructibles(reach: number, tool: 'pickaxe' | 'other'): boolean {
+    if (!this.phWorld) return false;
+    let hitAny = false;
+    for (const d of this.phWorld.destructibles) {
+      if (this.phProgression.dynamicFlags[d.tag]) continue;
+      const dx = d.center.x - this.playerPos.x;
+      const dz = d.center.z - this.playerPos.z;
+      const horizDist = Math.hypot(dx, dz) - Math.max(d.size.x, d.size.z) / 2;
+      const dyOk = this.playerPos.y + 1.6 > d.center.y - d.size.y / 2 && this.playerPos.y < d.center.y + d.size.y / 2;
+      if (horizDist <= reach && dyOk) {
+        hitAny = this.damageDestructible(d.id, 1, tool) || hitAny;
+      }
+    }
+    return hitAny;
+  }
+
+  private canAirJump(): boolean {
+    return (
+      this.isPh() &&
+      this.phProgression.hasDoubleJump &&
+      this.isPlayableActive() &&
+      !this.playerGrounded &&
+      this.coyoteTimer <= 0 &&
+      this.airJumpsUsed < 1 &&
+      !this.diveAttackActive &&
+      !this.combat.isFallingInPit
+    );
+  }
+
+  private performAirJump() {
+    this.airJumpsUsed += 1;
+    this.lungeTimer = 0;
+    this.lungeArmed = false;
+    this.lungeWasAirborne = false;
+    this.lungeAnimActive = false;
+    this.lungeLandingTimer = 0;
+    this.aerialBounceTimer = 0;
+    this.diveAttackActive = false;
+    this.diveAttackHitEnemyIds.clear();
+    this.diveAttackGroundHoldTimer = 0;
+    this.diveAttackSlowTimer = 0;
+    this.playerVel.y = 8.4;
+    this.playerGrounded = false;
+    this.jumpBufferTimer = 0;
+    this.sound.playJump();
+    this.emitParticles(this.playerPos.x, this.playerPos.y + 0.15, this.playerPos.z, 8, 0xbfd8ff, 3.2, 0.3);
   }
 
   private spawnFireball() {
@@ -2013,11 +3238,16 @@ export class QueensDomainEngine {
     }
   }
 
-  private deliverSwordHit() {
+  private deliverSwordHit(includeEnvironment = true) {
     const isMace = this.combat.rightWeapon === 'mace';
+    const isPickaxe = this.combat.rightWeapon === 'pickaxe';
     const wasLungeStrike = this.isLungeStrike;
     const reach = wasLungeStrike ? (isMace ? 4.4 : 4.2) : isMace ? 3.5 : 3.3;
-    const damage = isMace
+    const damage = isPickaxe
+      ? wasLungeStrike
+        ? 30
+        : 18
+      : isMace
       ? wasLungeStrike
         ? MACE_LUNGE_DAMAGE
         : MACE_BASE_DAMAGE
@@ -2026,10 +3256,10 @@ export class QueensDomainEngine {
       : SWORD_BASE_DAMAGE;
     const impactImpulse = computeMeleeImpactImpulse(isMace, wasLungeStrike);
     const knockbackForce = impactImpulse.enemy;
-    this.isLungeStrike = false;
     _v1.set(0, 0, -1).applyEuler(new THREE.Euler(0, this.yaw, 0)).normalize();
 
     let hitSomething = false;
+    let airborneLungeHit = false;
     for (const enemy of this.enemies) {
       if (enemy.state === 'dead') continue;
       _v2.copy(enemy.pos).sub(this.playerPos);
@@ -2040,29 +3270,82 @@ export class QueensDomainEngine {
         if (horizDist > 0.05) _v2.normalize();
         const dot = _v1.dot(_v2);
         if (dot > 0.28 || horizDist < 1.35) {
-          this.damageEnemy(enemy, damage, this.playerPos, knockbackForce, isMace);
+          const airborneHit = wasLungeStrike && !this.playerGrounded;
+          this.damageEnemy(enemy, damage, this.playerPos, knockbackForce * (airborneHit ? 0.22 : 1), isMace);
           hitSomething = true;
+          this.meleeHitLanded = true;
+          if (airborneHit) airborneLungeHit = true;
         }
       }
     }
 
+    if (airborneLungeHit) {
+      this.playerVel.y = Math.max(this.playerVel.y, AERIAL_HIT_BOUNCE_VELOCITY);
+      this.aerialBounceTimer = AERIAL_HIT_CHAIN_WINDOW;
+    }
+
     if (hitSomething) {
       // Physical impact reaction: a successful melee hit stops forward penetration and pushes both bodies apart.
-      this.playerKnockbackX -= _v1.x * impactImpulse.player;
-      this.playerKnockbackZ -= _v1.z * impactImpulse.player;
+      if (!airborneLungeHit) {
+        this.playerKnockbackX -= _v1.x * impactImpulse.player;
+        this.playerKnockbackZ -= _v1.z * impactImpulse.player;
+      } else {
+        this.playerKnockbackX = 0;
+        this.playerKnockbackZ = 0;
+      }
       if (wasLungeStrike) {
         this.lungeTimer = 0;
+        this.lungeArmed = false;
         this.lungeAnimActive = false;
+        this.lungeWasAirborne = false;
+        this.lungeLandingTimer = 0;
       }
     }
 
+    // Destructibles Prince House (éboulements à la pioche, etc.)
+    if (includeEnvironment && this.isPh()) {
+      const hitDestr = this.tryMeleeDestructibles(reach, isPickaxe ? 'pickaxe' : 'other');
+      if (hitDestr && !hitSomething) hitSomething = true;
+    }
+
     // Hint if swinging melee at mountain boulders
-    if (!hitSomething && !this.progression.bouldersDestroyed) {
+    if (includeEnvironment && !hitSomething && !this.isPh() && !this.progression.bouldersDestroyed) {
       const bPos = _v2.set(0, 1.5, 38.5);
       if (this.playerPos.distanceTo(bPos) < 5.5) {
         this.showBanner('Rochers trop durs pour cette arme — Il faudrait une boule de feu explosive !', 3.0);
       }
     }
+  }
+
+  private setEnemyHitFlash(enemy: ActiveEnemy, active: boolean) {
+    enemy.group.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+        if (!mat.userData.hitFlashBase) {
+          mat.userData.hitFlashBase = {
+            color: mat.color.clone(),
+            emissive: mat.emissive.clone(),
+            emissiveIntensity: mat.emissiveIntensity,
+          };
+        }
+        const base = mat.userData.hitFlashBase as {
+          color: THREE.Color;
+          emissive: THREE.Color;
+          emissiveIntensity: number;
+        };
+        if (active) {
+          mat.color.set(0xffffff);
+          mat.emissive.set(0xffffff);
+          mat.emissiveIntensity = 1.15;
+        } else {
+          mat.color.copy(base.color);
+          mat.emissive.copy(base.emissive);
+          mat.emissiveIntensity = base.emissiveIntensity;
+        }
+      }
+    });
   }
 
   private damageEnemy(
@@ -2073,7 +3356,7 @@ export class QueensDomainEngine {
     heavyMaceHit = false,
   ) {
     enemy.hp -= dmg;
-    enemy.hitFlashTimer = 0.07;
+    enemy.hitFlashTimer = 0.05;
     this.hitstopTimer = heavyMaceHit ? 0.065 : 0.045;
     this.trauma = Math.min(1, this.trauma + (heavyMaceHit ? 0.26 : 0.18));
     if (heavyMaceHit) this.sound.playMaceHit();
@@ -2083,7 +3366,7 @@ export class QueensDomainEngine {
     // Knockback
     _v1.set(enemy.pos.x - sourcePos.x, 0, enemy.pos.z - sourcePos.z);
     if (_v1.lengthSq() > 0.001) {
-      const force = enemy.spec.kind === 'miniboss' ? knockbackForce * 0.45 : knockbackForce;
+      const force = enemy.spec.kind === 'miniboss' || enemy.spec.kind === 'demon' ? knockbackForce * 0.3 : knockbackForce;
       _v1.normalize().multiplyScalar(force);
       enemy.vel.x = _v1.x;
       enemy.vel.z = _v1.z;
@@ -2096,7 +3379,7 @@ export class QueensDomainEngine {
       this.combat.kills += 1;
       this.sound.playEnemyDeath(enemy.spec.kind);
       const deathColor = enemy.spec.kind === 'fireslug' ? 0xff6a1a : enemy.spec.kind === 'crow' || enemy.spec.kind === 'bat' ? 0x5b4a68 : 0xe8d5b7;
-      this.emitParticles(enemy.pos.x, enemy.pos.y + 1.0, enemy.pos.z, enemy.spec.kind === 'miniboss' ? 30 : 18, deathColor, 6.0, 0.55);
+      this.emitParticles(enemy.pos.x, enemy.pos.y + 1.0, enemy.pos.z, enemy.spec.kind === 'miniboss' || enemy.spec.kind === 'demon' ? 30 : 18, deathColor, 6.0, 0.55);
 
       if (enemy.spec.kind === 'miniboss' && !this.progression.miniBossDefeated) {
         this.progression.miniBossDefeated = true;
@@ -2107,6 +3390,21 @@ export class QueensDomainEngine {
         this.sound.playKeyOrChest();
         this.showBanner("Gardien vaincu ! Brasero du Château activé & escaliers débloqués !", 4.5);
       }
+      if (enemy.spec.kind === 'demon') {
+        if (this.isPh()) {
+          this.phProgression.miniBossDefeated = true;
+          this.phProgression.dynamicFlags['ph_demon_gate'] = true;
+          const seal = this.phWorld?.root.getObjectByName('ph_demon_seal');
+          if (seal) seal.visible = false;
+          this.showBanner('Démon du Cœur vaincu ! Le sceau du sanctuaire se brise.', 5);
+        } else {
+          this.progression.demonDefeated = true;
+          const protoSeal = this.scene.getObjectByName('hell_demon_gate');
+          if (protoSeal) protoSeal.visible = false;
+          this.showBanner('Démon des Profondeurs vaincu ! Le sceau de la relique se brise.', 5);
+        }
+        this.sound.playKeyOrChest();
+      }
       this.pushHudSnapshot();
     } else {
       this.sound.playEnemyHurt(enemy.spec.kind);
@@ -2114,21 +3412,102 @@ export class QueensDomainEngine {
   }
 
   private tryInteract() {
-    const activeInteractables = this.interactables.filter((item) => {
-      if (item.id === 'cp_courtyard' && !this.progression.miniBossDefeated) return false;
-      if (item.id === 'drawbridge_lever' && this.progression.drawbridgeLowered) return false;
-      if (item.id === 'upper_chest' && this.progression.chestOpened) return false;
-      return true;
-    });
-
-    const target = findNearestInteractable(this.playerPos, activeInteractables);
+    const target = findNearestInteractable(this.playerPos, this.getActiveInteractables());
     if (!target) return;
 
+    // ----- Prince House : coffre du chasseur (arc) -----
+    if (target.kind === 'ph_chest') {
+      const prog = this.phProgression;
+      if (prog.hasBow) {
+        this.sound.playShieldBlock();
+        this.showBanner('Le coffre du chasseur est vide.', 2.4);
+        return;
+      }
+      prog.hasBow = true;
+      this.combat.rightWeapon = 'bow';
+      this.syncWeaponVisibility();
+      this.sound.playKeyOrChest();
+      this.emitParticles(target.position.x, target.position.y + 0.4, target.position.z, 26, 0xffd76a, 5.5, 0.7);
+      this.showBanner(PH_ITEM_META.bow.pickupBanner, 5.0, { itemPickup: true });
+      this.savePhProgression();
+      this.pushHudSnapshot();
+      return;
+    }
+
+    // ----- Prince House : items majeurs, portes, notes -----
+    if (target.kind === 'ph_item' && target.phItem) {
+      const meta = PH_ITEM_META[target.phItem];
+      const prog = this.phProgression;
+      if (target.phItem === 'pickaxe') {
+        prog.hasPickaxe = true;
+        this.combat.rightWeapon = 'pickaxe';
+      } else if (target.phItem === 'templeKey') prog.hasTempleKey = true;
+      else if (target.phItem === 'obsidianBoots') prog.hasObsidianBoots = true;
+      else if (target.phItem === 'doubleJump') prog.hasDoubleJump = true;
+      else if (target.phItem === 'divingSuit') prog.hasDivingSuit = true;
+      else if (target.phItem === 'rayStaff') {
+        prog.hasRayStaff = true;
+        this.combat.rightWeapon = 'raystaff';
+        this.combat.mana = this.combat.maxMana;
+      }
+      const mesh = this.phWorld?.pickupMeshes.get(target.id);
+      if (mesh) mesh.visible = false;
+      this.syncWeaponVisibility();
+      this.sound.playKeyOrChest();
+      this.emitParticles(target.position.x, target.position.y + 0.4, target.position.z, 24, 0xffd76a, 5.5, 0.7);
+      this.showBanner(meta.pickupBanner, 5.0, { itemPickup: true });
+      this.pushHudSnapshot();
+      return;
+    }
+
+    if (target.kind === 'ph_door' && target.phDoorId) {
+      const needsKey = target.phDoorId === 'ph_temple_door';
+      if (needsKey && !this.phProgression.hasTempleKey) {
+        this.sound.playShieldBlock();
+        this.showBanner('La porte du temple est verrouillée. Il faut la Clé du temple.', 3.2);
+        this.pushHudSnapshot();
+        return;
+      }
+      this.phProgression.dynamicFlags[target.phDoorId] = true;
+      const doorMesh = this.phWorld?.doorMeshes.get(target.phDoorId);
+      if (doorMesh) doorMesh.visible = false;
+      this.sound.playLeverAndBridge();
+      this.showBanner('La porte s’ouvre dans un grincement ancien...', 3.5);
+      this.pushHudSnapshot();
+      return;
+    }
+
+    if (target.noteId === 'ph_end_sleep') {
+      if (this.phProgression.dynamicFlags['ph_dead_world']) {
+        this.phCine = { mode: 'bed', t: 0 };
+        this.showBanner("Tu te glisses sous les couvertures. Le monde s'eteint derriere toi.", 4.5);
+      }
+      return;
+    }
+    if (target.kind === 'note' && target.noteId) {
+      this.activeNoteId = target.noteId;
+      if (!this.isPh()) this.progression.hasReadNote = true;
+      this.phase = 'note';
+      document.body.dataset.state = 'note';
+      this.resetInputStates();
+      document.exitPointerLock?.();
+      this.sound.playPageRead();
+      this.pushHudSnapshot();
+      return;
+    }
+
     if (target.kind === 'checkpoint' && target.checkpointId) {
-      const res = restAtCheckpoint(this.combat, this.progression, target.checkpointId);
-      this.combat = res.combat;
-      this.progression = res.progression;
-      if (res.respawnEnemies) this.spawnAllEnemies();
+      if (this.isPh()) {
+        this.combat.hp = this.combat.maxHp;
+        this.combat.mana = this.combat.maxMana;
+        this.phProgression.activeCheckpoint = target.checkpointId;
+        this.spawnAllEnemies();
+      } else {
+        const res = restAtCheckpoint(this.combat, this.progression, target.checkpointId);
+        this.combat = res.combat;
+        this.progression = res.progression;
+        if (res.respawnEnemies) this.spawnAllEnemies();
+      }
       this.sound.playCheckpoint();
       this.emitParticles(target.position.x, target.position.y + 0.5, target.position.z, 16, 0xffaa33, 4.0, 0.6);
       this.showBanner('Vie et Mana restaurés — Les ennemis vaincus réapparaissent', 3.0);
@@ -2145,17 +3524,6 @@ export class QueensDomainEngine {
       return;
     }
 
-    if (target.kind === 'note') {
-      this.progression.hasReadNote = true;
-      this.phase = 'note';
-      document.body.dataset.state = 'note';
-      this.resetInputStates();
-      document.exitPointerLock?.();
-      this.sound.playPageRead();
-      this.pushHudSnapshot();
-      return;
-    }
-
     if (target.kind === 'book') {
       const bookMesh = this.world.bookMeshes.get(target.id);
       if (bookMesh) {
@@ -2165,7 +3533,7 @@ export class QueensDomainEngine {
         if (!this.progression.hasChestKey) {
           this.progression.hasChestKey = true;
           this.sound.playKeyOrChest();
-          this.showBanner('Vous retirez le livre vert et trouvez la Clé du Coffre !', 4.0);
+          this.showBanner('Vous retirez le livre vert et trouvez la Clé du Coffre !', 4.0, { itemPickup: true });
         } else {
           this.showBanner('Vous avez déjà pris la clé derrière le livre vert.', 2.2);
         }
@@ -2190,8 +3558,23 @@ export class QueensDomainEngine {
         this.syncWeaponVisibility();
         this.sound.playKeyOrChest();
         this.emitParticles(0, 5.6, -77.4, 24, 0xff6622, 5.5, 0.7);
-        this.showBanner('Bâton Magique obtenu ! Utilisez la molette pour changer d’arme (Épée / Bâton).', 4.8);
+        this.showBanner('Bâton Magique obtenu ! Utilisez la molette pour changer d’arme (Épée / Bâton).', 4.8, { itemPickup: true });
       }
+      this.pushHudSnapshot();
+      return;
+    }
+
+    if (target.kind === 'boomerang_chest') {
+      this.progression.hasBoomerang = true;
+      this.combat.rightWeapon = 'boomerang';
+      if (this.world.forestChest) {
+        this.world.forestChest.userData.lidPivot.rotation.x = -1.9;
+        this.world.forestChest.userData.glowOrb.visible = true;
+      }
+      this.syncWeaponVisibility();
+      this.sound.playKeyOrChest();
+      this.emitParticles(target.position.x, target.position.y + 0.4, target.position.z, 22, 0xc8a860, 5.5, 0.7);
+      this.showBanner('Boomerang obtenu ! Lancé gratuit — touche 4, va-et-revient.', 4.5, { itemPickup: true });
       this.pushHudSnapshot();
       return;
     }
@@ -2205,14 +3588,30 @@ export class QueensDomainEngine {
       this.syncWeaponVisibility();
       this.sound.playKeyOrChest();
       this.emitParticles(target.position.x, target.position.y + 0.4, target.position.z, 22, 0xffcc44, 5.5, 0.7);
-      this.showBanner('Massue Lourde obtenue ! Dégâts massifs · Molette pour changer d’arme.', 4.5);
+      this.showBanner('Massue Lourde obtenue ! Dégâts massifs · Molette pour changer d’arme.', 4.5, { itemPickup: true });
       this.pushHudSnapshot();
+      return;
+    }
+
+    if (target.kind === 'portal' && !this.progression.demonDefeated) {
+      this.showBanner('Un sceau démoniaque protège le portail — vaincs le Démon des Profondeurs !', 4);
       return;
     }
 
     if (target.kind === 'portal') {
       this.progression.hellRelicClaimed = true;
+      try {
+        localStorage.setItem('ph_prototype_completed', '1');
+      } catch {
+        // stockage indisponible — pas bloquant
+      }
       this.sound.playKeyOrChest();
+      this.writeProtoInventory();
+      try {
+        localStorage.removeItem('proto_save_v1');
+      } catch {
+        // silencieux
+      }
       this.phase = 'victory';
       document.body.dataset.state = 'gameover';
       this.resetInputStates();
@@ -2252,6 +3651,7 @@ export class QueensDomainEngine {
 
   private applyPlayerDamage(raw: number, isHazard = false, attackerPos?: Vec3) {
     if (!this.isPlayableActive() || this.combat.hp <= 0) return;
+    if (this.godMode) return;
     const isFrontalHit =
       !isHazard && attackerPos
         ? isAttackFromFront(this.playerPos, this.yaw, attackerPos)
@@ -2306,29 +3706,111 @@ export class QueensDomainEngine {
     this.pushHudSnapshot();
   }
 
+  /** Volume de danger Prince House contenant un point donné, ou null. */
+  private phVolumeAt(x: number, y: number, z: number, type?: 'lava' | 'water' | 'gas') {
+    if (!this.phWorld) return null;
+    for (const v of this.phWorld.hazardVolumes) {
+      if (type && v.type !== type) continue;
+      if (x >= v.minX && x <= v.maxX && y >= v.minY && y <= v.maxY && z >= v.minZ && z <= v.maxZ) {
+        return v;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Accroupissement : Ctrl maintenu, ou resté coincé sous un plafond bas.
+   * Retourne la hauteur effective du joueur pour la physique de la frame.
+   */
+  private updateCrouchState(): number {
+    // Accroupi si Ctrl tenu, ou coincé sous un plafond bas même sans Ctrl
+    this.crouching = this.pressedKeys.has('control') || !this.hasHeadroomToStand();
+    return this.crouching ? CROUCH_HEIGHT : PLAYER_HEIGHT;
+  }
+
+  /** Vrai si le joueur peut passer en position debout (aucune box au-dessus de la tête). */
+  private hasHeadroomToStand(): boolean {
+    const px = this.playerPos.x;
+    const pz = this.playerPos.z;
+    const feetY = this.playerPos.y;
+    for (const b of this.activeColliders) {
+      if (!b.solid || b.rampDirection) continue;
+      if (px + 0.32 < b.minX || px - 0.32 > b.maxX || pz + 0.32 < b.minZ || pz - 0.32 > b.maxZ) continue;
+      // box dont le dessous se situe entre la hauteur accroupie et la hauteur debout
+      if (b.minY > feetY + CROUCH_HEIGHT - 0.05 && b.minY < feetY + PLAYER_HEIGHT + 0.06 && b.maxY > feetY + CROUCH_HEIGHT) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private computeNormalMoveVelocity(dt: number, intent: { forward: number; strafe: number }): { x: number; z: number } {
+    if (hasArrowMovementKey(this.pressedKeys)) {
+      this.arrowHoldDuration = Math.min(4.0, this.arrowHoldDuration + dt);
+    } else {
+      this.arrowHoldDuration = 0;
+    }
+    const arrowBoost = hasArrowMovementKey(this.pressedKeys)
+      ? computeArrowAccelerationMultiplier(this.arrowHoldDuration, 'player')
+      : 1;
+    const camMoved =
+      Math.abs(this.yaw - this.prevCamYaw) > 0.0006 || Math.abs(this.pitch - this.prevCamPitch) > 0.0006;
+    this.prevCamYaw = this.yaw;
+    this.prevCamPitch = this.pitch;
+    if (this.combat.isSprinting && !camMoved) this.straightRunTimer += dt;
+    else this.straightRunTimer = 0;
+    const boostTarget = this.combat.isSprinting && this.straightRunTimer > 0.5 ? 1.22 : 1;
+    this.sprintBoost = THREE.MathUtils.damp(this.sprintBoost, boostTarget, 3.5, dt);
+    const baseSpeed = this.combat.isSprinting
+      ? SPRINT_SPEED
+      : this.combat.isBlocking
+      ? BLOCK_SPEED
+      : WALK_SPEED;
+    const speed = baseSpeed * arrowBoost * this.sprintBoost * (this.crouching ? 0.55 : 1);
+
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    // Camera forward is (-sinY, -cosY), right is (cosY, -sinY)
+    let moveX = -sinY * intent.forward + cosY * intent.strafe;
+    let moveZ = -cosY * intent.forward - sinY * intent.strafe;
+    const len = Math.hypot(moveX, moveZ);
+    if (len > 0.001) {
+      moveX = (moveX / len) * speed;
+      moveZ = (moveZ / len) * speed;
+      if (this.playerGrounded) {
+        this.walkBobPhase += dt * len * (this.combat.isSprinting ? 1.55 : 1.45);
+      }
+    }
+    return { x: moveX, z: moveZ };
+  }
+
   private updatePlayer(dt: number) {
-    // Mana regeneration over time
+    if (this.updatePhEpilogue(dt)) return;
+    if (this.hellGraceTimer > 0) this.hellGraceTimer -= dt;
+    // Mana regeneration over time (bâton magique au château, bâton de rayon chez Prince House)
+    const manaUnlocked = this.progression.hasMagicStaff || (this.isPh() && this.phProgression.hasRayStaff);
     this.combat.mana = tickMana(
       this.combat.mana,
       this.combat.maxMana,
-      this.progression.hasMagicStaff,
+      manaUnlocked,
       dt,
     );
+    if (this.progression.campfireLit && this.combat.hp < this.combat.maxHp && this.combat.hp > 0) {
+      this.combat.hp = Math.min(this.combat.maxHp, this.combat.hp + dt);
+    }
 
-    // Handle 10-second Hell Pit free fall!
+    // Chute dans le puits de la grotte : physique réelle, la gravité fait le travail.
+    // Ici on ne gère que les effets et la détection de l'atterrissage.
     if (this.combat.isFallingInPit) {
-      this.combat.fallTimer -= dt;
-      this.playerPos.x = THREE.MathUtils.damp(this.playerPos.x, 0, 4, dt);
-      this.playerPos.z = THREE.MathUtils.damp(this.playerPos.z, 87, 4, dt);
-      const progress = 1 - Math.max(0, this.combat.fallTimer) / HELL_PIT_FALL_DURATION;
-      this.playerPos.y = THREE.MathUtils.lerp(0, -220, progress);
-      this.playerVel.set(0, -22, 0);
+      // Estimation cosmétique du temps avant impact pour le HUD
+      const fallSpeed = Math.max(1, -this.playerVel.y);
+      this.combat.fallTimer = Math.max(0, (this.playerPos.y + 220) / fallSpeed);
 
       if (Math.random() < 0.6) {
         this.emitParticles(
-          (Math.random() - 0.5) * 3.0,
+          this.playerPos.x + (Math.random() - 0.5) * 3.0,
           this.playerPos.y - 4,
-          87 + (Math.random() - 0.5) * 3.0,
+          this.playerPos.z + (Math.random() - 0.5) * 3.0,
           2,
           0xff5522,
           2.0,
@@ -2336,17 +3818,15 @@ export class QueensDomainEngine {
         );
       }
 
-      if (this.combat.fallTimer <= 0) {
+      if (this.playerGrounded && this.playerPos.y < -200) {
         this.combat.isFallingInPit = false;
-        this.playerPos.set(0, -220, 87);
-        this.playerVel.set(0, 0, 0);
-        this.playerGrounded = true;
+        this.combat.fallTimer = 0;
+        this.hellGraceTimer = 2.0;
         this.trauma = 0.6;
         this.sound.playExplosion();
         this.showBanner('Les Profondeurs Infernales — Sautez d’îlot en îlot au-dessus de la lave !', 4.5);
         this.pushHudSnapshot();
       }
-      return;
     }
 
     // Movement intent (AZERTY / QWERTY / Arrows) & Sprint / Shield exclusivity
@@ -2362,59 +3842,112 @@ export class QueensDomainEngine {
     this.combat.isSprinting = sprintBlock.isSprinting;
     this.combat.isBlocking = sprintBlock.isBlocking;
 
-    if (this.lungeTimer > 0) {
-      this.lungeTimer = Math.max(0, this.lungeTimer - dt);
-      const t = this.lungeTimer / LUNGE_DURATION;
-      const lungeSpeed = THREE.MathUtils.lerp(WALK_SPEED, LUNGE_SPEED, t);
-      this.playerVel.x = this.lungeDirX * lungeSpeed;
-      this.playerVel.z = this.lungeDirZ * lungeSpeed;
-      if (this.playerGrounded) {
+    this.groundedSince = this.playerGrounded ? this.groundedSince + dt : 0;
+    if (this.aerialBounceTimer > 0) {
+      this.aerialBounceTimer = this.playerGrounded ? 0 : Math.max(0, this.aerialBounceTimer - dt);
+    }
+    if (this.diveAttackGroundHoldTimer > 0) {
+      this.diveAttackGroundHoldTimer = Math.max(0, this.diveAttackGroundHoldTimer - dt);
+    }
+    if (this.diveAttackSlowTimer > 0) {
+      this.diveAttackSlowTimer = Math.max(0, this.diveAttackSlowTimer - dt);
+    }
+    if (this.diveAttackActive) {
+      const move = this.computeNormalMoveVelocity(dt, intent);
+      this.playerVel.x = move.x * DIVE_ATTACK_HORIZONTAL_CONTROL;
+      this.playerVel.z = move.z * DIVE_ATTACK_HORIZONTAL_CONTROL;
+    } else if (this.lungeTimer > 0 || this.lungeLandingTimer > 0 || (this.lungeArmed && !this.playerGrounded)) {
+      if (!this.playerGrounded) {
+        // En l'air : boost plein + arme pointée maintenus jusqu'à l'atterrissage (ou le double saut)
+        // lungeArmed garde le lunge vivant meme si le timer a expire au sol juste avant le saut
+        this.lungeTimer = Math.max(this.lungeTimer, 0.05);
+        this.lungeLandingTimer = 0;
+        this.playerVel.x = this.lungeDirX * LUNGE_SPEED;
+        this.playerVel.z = this.lungeDirZ * LUNGE_SPEED;
+        this.lungeAnimActive = true;
+        this.lungeWasAirborne = true;
+      } else if (this.lungeWasAirborne) {
+        // Atterrissage d'une ruée aérienne : glissement avant fin du boost et de la pointe
+        if (this.lungeLandingTimer > 0) {
+          this.lungeLandingTimer = Math.max(0, this.lungeLandingTimer - dt);
+          const targetMove = this.computeNormalMoveVelocity(dt, intent);
+          const slide = computeLungeLandingSlideVelocity(
+            { x: this.lungeLandingStartX, z: this.lungeLandingStartZ },
+            targetMove,
+            this.lungeLandingTimer,
+          );
+          this.playerVel.x = slide.x;
+          this.playerVel.z = slide.z;
+          if (this.lungeLandingTimer === 0) {
+            this.lungeTimer = 0;
+            this.lungeArmed = false;
+            this.lungeWasAirborne = false;
+            this.lungeAnimActive = false;
+            this.sprintLockedUntilRelease = false;
+            this.playerVel.x = targetMove.x;
+            this.playerVel.z = targetMove.z;
+          }
+        } else if (this.groundedSince > 0.07) {
+          this.lungeTimer = 0;
+          this.lungeArmed = false;
+          this.lungeWasAirborne = false;
+          this.lungeAnimActive = false;
+          this.sprintLockedUntilRelease = false;
+        }
+      } else {
+        this.lungeTimer = Math.max(0, this.lungeTimer - dt);
+        if (this.lungeTimer === 0) this.sprintLockedUntilRelease = false;
+        // lungeArmed reste actif : attaquer en course puis sauter (meme plus tard) declenche la plongee
+        const t = this.lungeTimer / LUNGE_DURATION;
+        const lungeSpeed = THREE.MathUtils.lerp(WALK_SPEED, LUNGE_SPEED, t);
+        this.playerVel.x = this.lungeDirX * lungeSpeed;
+        this.playerVel.z = this.lungeDirZ * lungeSpeed;
         this.walkBobPhase += dt * lungeSpeed * 1.4;
       }
     } else {
-      if (hasArrowMovementKey(this.pressedKeys)) {
-        this.arrowHoldDuration = Math.min(4.0, this.arrowHoldDuration + dt);
-      } else {
-        this.arrowHoldDuration = 0;
-      }
-      const arrowBoost = hasArrowMovementKey(this.pressedKeys)
-        ? computeArrowAccelerationMultiplier(this.arrowHoldDuration, 'player')
-        : 1;
-      const baseSpeed = this.combat.isSprinting
-        ? SPRINT_SPEED
-        : this.combat.isBlocking
-        ? BLOCK_SPEED
-        : WALK_SPEED;
-      const speed = baseSpeed * arrowBoost;
+      const move = this.computeNormalMoveVelocity(dt, intent);
+      const diveSlow = this.diveAttackSlowTimer > 0 ? DIVE_ATTACK_SLOW_MULTIPLIER : 1;
+      this.playerVel.x = move.x * diveSlow;
+      this.playerVel.z = move.z * diveSlow;
+    }
 
-      const sinY = Math.sin(this.yaw);
-      const cosY = Math.cos(this.yaw);
-      // Camera forward is (-sinY, -cosY), right is (cosY, -sinY)
-      let moveX = -sinY * intent.forward + cosY * intent.strafe;
-      let moveZ = -cosY * intent.forward - sinY * intent.strafe;
-      const len = Math.hypot(moveX, moveZ);
-      if (len > 0.001) {
-        moveX = (moveX / len) * speed;
-        moveZ = (moveZ / len) * speed;
-        if (this.playerGrounded) {
-          this.walkBobPhase += dt * len * (this.combat.isSprinting ? 1.55 : 1.45);
-        }
-      }
+    if (this.attackStepTimer > 0) {
+      const step = computeAttackStepVelocity(this.attackStepYaw, this.attackStepTimer);
+      this.playerVel.x += step.x;
+      this.playerVel.z += step.z;
+      this.attackStepTimer = Math.max(0, this.attackStepTimer - dt);
+    }
 
-      this.playerVel.x = moveX;
-      this.playerVel.z = moveZ;
+    // --- Prince House : état de l'eau avant la physique ---
+    if (this.isPh()) {
+      const feetVol = this.phVolumeAt(this.playerPos.x, this.playerPos.y + 0.25, this.playerPos.z, 'water');
+      this.playerInWater = feetVol !== null;
+      this.playerUnderwater =
+        feetVol !== null && this.playerPos.y + 1.5 < feetVol.maxY;
+    } else {
+      this.playerInWater = false;
+      this.playerUnderwater = false;
+    }
+
+    if (this.playerInWater) {
+      this.playerVel.x *= 0.62;
+      this.playerVel.z *= 0.62;
     }
 
     this.playerVel.x += this.playerKnockbackX;
     this.playerVel.z += this.playerKnockbackZ;
 
     // Coyote time & jump buffer
-    if (this.playerGrounded) this.coyoteTimer = 0.11;
-    else this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    if (this.playerGrounded) {
+      this.coyoteTimer = 0.11;
+      this.airJumpsUsed = 0;
+    } else {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    }
 
     if (this.jumpBufferTimer > 0) this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
 
-    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
+    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0 && !this.playerInWater) {
       this.playerVel.y = 9.2;
       this.playerGrounded = false;
       this.coyoteTimer = 0;
@@ -2422,22 +3955,83 @@ export class QueensDomainEngine {
       this.sound.playJump();
     }
 
+    // Nage : la touche saut fait remonter, coulé lent sinon
+    if (this.playerInWater) {
+      if (this.pressedKeys.has(' ')) {
+        this.playerVel.y = Math.min(this.playerVel.y + 26 * dt, 3.4);
+      } else if (this.playerVel.y < -2.2) {
+        this.playerVel.y = -2.2;
+      }
+    }
+
     const prevX = this.playerPos.x;
     const prevZ = this.playerPos.z;
     const wasGrounded = this.playerGrounded;
     const impactFallSpeed = Math.max(0, -this.playerVel.y);
+    const gravity = this.playerInWater
+      ? 5.5
+      : 22 + (this.diveAttackActive && !this.playerGrounded ? DIVE_ATTACK_DOWNWARD_ACCEL : 0);
+    const playerHeight = this.updateCrouchState();
     const res = resolvePlayerPhysics(
       this.playerPos,
       this.playerVel,
       dt,
       this.activeColliders,
-      this.progression,
+      this.activeProg(),
+      gravity,
+      playerHeight,
     );
     this.playerPos.set(res.pos.x, res.pos.y, res.pos.z);
     this.playerVel.set(res.vel.x, res.vel.y, res.vel.z);
+    if (this.diveAttackActive && !res.grounded && this.playerVel.y < -DIVE_ATTACK_FALL_SPEED) {
+      this.playerVel.y = -DIVE_ATTACK_FALL_SPEED;
+    }
     this.playerGrounded = res.grounded;
 
-    const footSurface = getFootstepSurface(this.playerPos, this.combat.isFallingInPit);
+    if (this.diveAttackActive) {
+      this.updateDiveAttackHits();
+      if (this.playerGrounded) this.finishDiveAttack();
+    }
+
+    if (
+      this.swordHitDelivered &&
+      !this.meleeHitLanded &&
+      this.isLungeStrike &&
+      this.lungeAnimActive &&
+      !this.playerGrounded
+    ) {
+      this.deliverSwordHit(false);
+    }
+
+    if (!wasGrounded && this.playerGrounded && this.lungeWasAirborne && this.lungeArmed) {
+      this.lungeLandingTimer = LUNGE_LANDING_DURATION;
+      this.lungeLandingStartX = this.playerVel.x;
+      this.lungeLandingStartZ = this.playerVel.z;
+      this.sprintLockedUntilRelease = false;
+    }
+
+    // Fenêtre de la chambre : un choc en plein air la brise (sauter dessus)
+    if (this.isPh() && this.phWorld && !this.playerGrounded && !this.phProgression.dynamicFlags['ph_window_bedroom']) {
+      const wd = this.phWorld.destructibles.find((dd) => dd.id === 'ph_destr_window_bedroom');
+      if (wd) {
+        const reachPad = 0.62;
+        const inX = Math.abs(this.playerPos.x - wd.center.x) < wd.size.x / 2 + reachPad;
+        const inZ = Math.abs(this.playerPos.z - wd.center.z) < wd.size.z / 2 + reachPad;
+        const inY =
+          this.playerPos.y + playerHeight > wd.center.y - wd.size.y / 2 &&
+          this.playerPos.y + 0.3 < wd.center.y + wd.size.y / 2;
+        // les pieds doivent être presque à hauteur de l'appui : debout au sol ne suffit pas,
+        // il faut un vrai saut (les micro-suspensions d'une frame ne montent pas assez)
+        const highEnough = this.playerPos.y > wd.center.y - wd.size.y / 2 - 0.25;
+        if (inX && inY && inZ && highEnough) {
+          this.damageDestructible(wd.id, 99, 'impact');
+        }
+      }
+    }
+
+    const footSurface = this.isPh()
+      ? getPhFootstepSurface(detectPhZone(this.playerPos))
+      : getFootstepSurface(this.playerPos, this.combat.isFallingInPit);
     const horizontalTravel = Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ);
     if (this.playerGrounded && horizontalTravel > 0.005) {
       this.footstepDistanceAcc += horizontalTravel;
@@ -2462,6 +4056,7 @@ export class QueensDomainEngine {
     this.resolvePlayerEnemyOverlap();
 
     if (
+      !this.isPh() &&
       !this.drawbridgeHintShown &&
       !this.progression.drawbridgeLowered &&
       this.playerPos.x >= -4 &&
@@ -2472,36 +4067,109 @@ export class QueensDomainEngine {
       this.showBanner('Pont-levis fermé ! Sautez sur la plateforme à droite (Est) et suivez le sentier jusqu’au levier.', 4.5);
     }
 
-    // Check Cave Trap Pit entry
-    if (isInCaveTrapPit(this.playerPos)) {
-      this.combat.isFallingInPit = true;
-      this.combat.fallTimer = HELL_PIT_FALL_DURATION;
-      this.sound.playPitFallWhoosh();
-      this.showBanner('Piège ! Vous tombez dans l’abîme infernal...', 4.0);
-      this.pushHudSnapshot();
+    if (!this.isPh()) {
+      // Check Cave Trap Pit entry
+      if (!this.combat.isFallingInPit && isInCaveTrapPit(this.playerPos)) {
+        this.combat.isFallingInPit = true;
+        this.sound.playPitFallWhoosh();
+        this.showBanner('Piège ! Vous tombez dans l’abîme infernal...', 4.0);
+        this.pushHudSnapshot();
+        return;
+      }
+
+      // Fall into abyss off bridge/sidepath or into the ocean -> lethal
+      // (sauf pendant la chute du puits, qui traverse cette tranche de y naturellement)
+      const hitOceanWater = isInOceanWater(this.playerPos);
+      if (!this.combat.isFallingInPit && ((this.playerPos.y < -18 && this.playerPos.y > -80) || hitOceanWater)) {
+        if (hitOceanWater) {
+          this.sound.playSplash();
+          this.emitParticles(this.playerPos.x, -7.65, this.playerPos.z, 24, 0x6fa8c8, 5.5, 0.6);
+        }
+        this.applyPlayerDamage(999, true);
+        return;
+      }
+
+      // Lava floor hazard in Hell
+      if (this.lavaBurnCooldown > 0) this.lavaBurnCooldown -= dt;
+      if (isStandingInHellLava(this.playerPos, this.playerGrounded) && this.lavaBurnCooldown <= 0) {
+        this.lavaBurnCooldown = 0.65;
+        this.playerVel.y = 5.5; // Reflexive sear hop
+        this.playerGrounded = false;
+        this.sound.playLavaSizzle();
+        this.emitParticles(this.playerPos.x, this.playerPos.y + 0.3, this.playerPos.z, 10, 0xff5500, 5.0, 0.4);
+        this.applyPlayerDamage(24, true);
+      }
       return;
     }
 
-    // Fall into abyss off bridge/sidepath or into the ocean -> lethal
-    const hitOceanWater = isInOceanWater(this.playerPos);
-    if ((this.playerPos.y < -18 && this.playerPos.y > -80) || hitOceanWater) {
-      if (hitOceanWater) {
-        this.sound.playSplash();
-        this.emitParticles(this.playerPos.x, -7.65, this.playerPos.z, 24, 0x6fa8c8, 5.5, 0.6);
-      }
+    // ==========================================================================
+    // Prince House — dangers : lave, gaz toxique, noyade, vide
+    // ==========================================================================
+    if (this.hazardDamageTimer > 0) this.hazardDamageTimer -= dt;
+
+    // Chute dans le vide sans fond
+    if (this.playerPos.y < -60) {
       this.applyPlayerDamage(999, true);
       return;
     }
 
-    // Lava floor hazard in Hell
-    if (this.lavaBurnCooldown > 0) this.lavaBurnCooldown -= dt;
-    if (isStandingInHellLava(this.playerPos, this.playerGrounded) && this.lavaBurnCooldown <= 0) {
-      this.lavaBurnCooldown = 0.65;
-      this.playerVel.y = 5.5; // Reflexive sear hop
+    // Lave / sol brûlant — les bottes d'obsidienne immunisent
+    const inLava = this.phVolumeAt(this.playerPos.x, this.playerPos.y + 0.1, this.playerPos.z, 'lava');
+    if (inLava && !this.phProgression.hasObsidianBoots && this.hazardDamageTimer <= 0) {
+      this.hazardDamageTimer = 0.6;
+      this.playerVel.y = 5.2;
       this.playerGrounded = false;
       this.sound.playLavaSizzle();
       this.emitParticles(this.playerPos.x, this.playerPos.y + 0.3, this.playerPos.z, 10, 0xff5500, 5.0, 0.4);
-      this.applyPlayerDamage(24, true);
+      this.applyPlayerDamage(999, true); // la lave tue d'un coup
+    }
+
+    // Gaz toxique — le scaphandre protège
+    const inGas = this.phVolumeAt(this.playerPos.x, this.playerPos.y + 1.2, this.playerPos.z, 'gas');
+    if (inGas && !this.phProgression.hasDivingSuit) {
+      if (inGas.lethal) {
+        this.emitParticles(this.playerPos.x, this.playerPos.y + 1.2, this.playerPos.z, 18, 0x55ff44, 4.5, 0.7);
+        this.applyPlayerDamage(999, true);
+        return;
+      }
+      if (this.hazardDamageTimer <= 0) {
+        this.hazardDamageTimer = 0.8;
+        this.emitParticles(this.playerPos.x, this.playerPos.y + 1.2, this.playerPos.z, 6, 0x7a9a3a, 2.5, 0.4);
+        this.applyPlayerDamage(9, true);
+      }
+    }
+
+    // Marais : l'eau est toxique au contact sans scaphandre
+    if (this.isPh() && this.playerInWater && !this.phProgression.hasDivingSuit && this.hazardDamageTimer <= 0) {
+      this.hazardDamageTimer = 1.0;
+      this.emitParticles(this.playerPos.x, this.playerPos.y + 0.4, this.playerPos.z, 8, 0x7a9a3a, 3.0, 0.4);
+      this.applyPlayerDamage(8, true);
+    }
+
+    // Noyade : l'oxygène descend sous l'eau sans scaphandre
+    if (this.playerUnderwater && !this.phProgression.hasDivingSuit) {
+      this.oxygen = Math.max(0, this.oxygen - 13 * dt);
+      if (this.oxygen <= 0 && this.hazardDamageTimer <= 0) {
+        this.hazardDamageTimer = 0.9;
+        this.applyPlayerDamage(11, true);
+      }
+    } else {
+      this.oxygen = Math.min(100, this.oxygen + 42 * dt);
+    }
+
+    // Découverte des lieux remarquables des plaines
+    if (this.phWorld) {
+      for (const spot of this.phWorld.discoverySpots) {
+        if (this.discoveredSpots.has(spot.id)) continue;
+        const dx = this.playerPos.x - spot.x;
+        const dy = this.playerPos.y - spot.y;
+        const dz = this.playerPos.z - spot.z;
+        if (dx * dx + dy * dy + dz * dz < spot.radius * spot.radius) {
+          this.discoveredSpots.add(spot.id);
+          this.showBanner(spot.banner, 4.6);
+          this.pushHudSnapshot();
+        }
+      }
     }
   }
 
@@ -2509,7 +4177,7 @@ export class QueensDomainEngine {
     for (const enemy of this.enemies) {
       if (enemy.state === 'dead') continue;
       const isAerial = enemy.spec.kind === 'crow' || enemy.spec.kind === 'bat';
-      const isBoss = enemy.spec.kind === 'miniboss';
+      const isBoss = enemy.spec.kind === 'miniboss' || enemy.spec.kind === 'demon';
       const enemyRadius = isBoss ? 0.8 : enemy.spec.kind === 'fireslug' ? 0.65 : isAerial ? 0.5 : 0.48;
       const enemyHeight = isBoss ? 2.6 : enemy.spec.kind === 'fireslug' ? 1.1 : isAerial ? 0.75 : 1.85;
       if (this.playerPos.y + 1.75 <= enemy.pos.y || this.playerPos.y >= enemy.pos.y + enemyHeight) continue;
@@ -2541,7 +4209,7 @@ export class QueensDomainEngine {
         enemyRadius,
         enemyHeight,
         this.activeColliders,
-        this.progression,
+        this.activeProg(),
         { isAerial, checkCliffEdge: !isAerial && enemy.spec.kind !== 'fireslug' },
       );
       enemy.pos.x = enemyRes.pos.x;
@@ -2587,8 +4255,26 @@ export class QueensDomainEngine {
       if (e.state === 'windup' || e.state === 'attack') activeTokens++;
     }
 
+    // Musique de boss façon Dark Souls : uniquement une fois la porte de brume franchie.
+    // Proto : arène du démon au-delà de la porte de brume (z > 96) dans l'enfer.
+    // Prince House : arène du démon au-delà de la porte de brume (z < -174) au fond du sanctuaire.
+    const demonAlive = this.enemies.some((e) => e.spec.kind === 'demon' && e.state !== 'dead');
+    const inBossArena = this.isPh()
+      ? this.playerPos.z < -174
+      : this.playerPos.y < -200 && this.playerPos.z > 96;
+    this.sound.setBossMode(demonAlive && inBossArena);
     for (const enemy of this.enemies) {
       if (enemy.state === 'dead') {
+        if (enemy.hitFlashActive) {
+          enemy.hitFlashActive = false;
+          this.setEnemyHitFlash(enemy, false);
+        }
+        if ((enemy as unknown as { corpseKeep?: boolean }).corpseKeep) {
+          enemy.group.rotation.x = Math.PI / 2;
+          enemy.group.scale.setScalar(1);
+          enemy.group.visible = true;
+          continue;
+        }
         if (enemy.deathTimer > 0) {
           enemy.deathTimer = Math.max(0, enemy.deathTimer - dt);
           enemy.group.rotation.x = THREE.MathUtils.lerp(Math.PI / 2, 0, enemy.deathTimer / 0.45);
@@ -2602,16 +4288,15 @@ export class QueensDomainEngine {
 
       if (enemy.cooldown > 0) enemy.cooldown -= dt;
       if (enemy.hitFlashTimer > 0) {
-        enemy.hitFlashTimer -= dt;
-        enemy.group.scale.setScalar(1.06);
+        enemy.group.scale.setScalar((enemy.group.userData.bossScale ?? 1) * 1.04);
       } else {
-        enemy.group.scale.setScalar(1.0);
+        enemy.group.scale.setScalar(enemy.group.userData.bossScale ?? 1);
       }
 
       const distToPlayer = enemy.pos.distanceTo(this.playerPos);
-      const aggroRange = enemy.spec.kind === 'miniboss' ? 18 : 14;
+      const aggroRange = enemy.spec.kind === 'miniboss' || enemy.spec.kind === 'demon' ? 22 : 14;
       const isAerial = enemy.spec.kind === 'crow' || enemy.spec.kind === 'bat';
-      const isBoss = enemy.spec.kind === 'miniboss';
+      const isBoss = enemy.spec.kind === 'miniboss' || enemy.spec.kind === 'demon';
       const colRadius = isBoss ? 0.8 : enemy.spec.kind === 'fireslug' ? 0.65 : isAerial ? 0.5 : 0.48;
       const colHeight = isBoss ? 2.6 : enemy.spec.kind === 'fireslug' ? 1.1 : isAerial ? 0.75 : 1.85;
 
@@ -2629,14 +4314,15 @@ export class QueensDomainEngine {
           colRadius,
           colHeight,
           this.activeColliders,
-          this.progression,
+          this.activeProg(),
           { isAerial, checkCliffEdge: !isAerial && enemy.spec.kind !== 'fireslug' },
         );
         enemy.pos.x = kbRes.pos.x;
         enemy.pos.z = kbRes.pos.z;
       }
-      enemy.vel.x = THREE.MathUtils.damp(enemy.vel.x, 0, 8, dt);
-      enemy.vel.z = THREE.MathUtils.damp(enemy.vel.z, 0, 8, dt);
+      const horizontalDamp = enemy.spec.kind === 'fireslug' && enemy.state === 'attack' ? 0 : 8;
+      enemy.vel.x = THREE.MathUtils.damp(enemy.vel.x, 0, horizontalDamp, dt);
+      enemy.vel.z = THREE.MathUtils.damp(enemy.vel.z, 0, horizontalDamp, dt);
 
       // 4 distinct AI movement & attack policies!
       if (enemy.spec.kind === 'crow' || enemy.spec.kind === 'bat') {
@@ -2661,12 +4347,20 @@ export class QueensDomainEngine {
             enemy.yaw = Math.atan2(this.playerPos.x - enemy.pos.x, this.playerPos.z - enemy.pos.z);
 
             if (distToPlayer < 6.0 && enemy.cooldown <= 0 && activeTokens < 3) {
-              enemy.state = 'windup';
-              enemy.stateTimer = 0.42;
-              activeTokens++;
-              this.sound.playEnemyTelegraph('crow');
+              const requiredDelay = enemy.spec.kind === 'crow' ? 0.5 : 0;
+              enemy.attackDelayTimer += dt;
+              if (enemy.attackDelayTimer >= requiredDelay) {
+                enemy.attackDelayTimer = 0;
+                enemy.state = 'windup';
+                enemy.stateTimer = 0.42;
+                activeTokens++;
+                this.sound.playEnemyTelegraph('crow');
+              }
+            } else {
+              enemy.attackDelayTimer = 0;
             }
           } else {
+            enemy.attackDelayTimer = 0;
             const hx = enemy.spec.position.x + Math.cos(enemy.orbitPhase) * 1.8;
             const hz = enemy.spec.position.z + Math.sin(enemy.orbitPhase) * 1.8;
             enemy.pos.x = THREE.MathUtils.damp(enemy.pos.x, hx, 2.0, dt);
@@ -2712,13 +4406,171 @@ export class QueensDomainEngine {
           colRadius,
           colHeight,
           this.activeColliders,
-          this.progression,
+          this.activeProg(),
           { isAerial: true },
         );
         enemy.pos.x = airRes.pos.x;
         enemy.pos.z = airRes.pos.z;
+      } else if (enemy.spec.kind === 'demon') {
+        // POLICY: Souls boss — combo / charge / slam / breath (XL only)
+        const boss = enemy as unknown as {
+          bossAtk: string;
+          bossHit: boolean;
+          chargeDir: { x: number; z: number };
+        };
+        const xl = (enemy.group.userData.bossScale ?? 1) > 1.2;
+        const reach = xl ? 4.4 : 3.4;
+        // Le combat demarre au franchissement de la porte brouillard (proto z96, aventure z-174)
+        if ((!this.isPh() && this.playerPos.z < 96) || (this.isPh() && this.playerPos.z > -174)) {
+          enemy.state = 'patrol';
+          enemy.yaw = Math.PI;
+          enemy.group.position.copy(enemy.pos);
+          enemy.group.rotation.y = enemy.yaw;
+          continue;
+        }
+        // Sol reel sous le spawn — le spec y peut etre au-dessus (demon "volant")
+        const bossExt = enemy as unknown as { bossGroundY?: number };
+        if (bossExt.bossGroundY === undefined) {
+          let g = -Infinity;
+          for (const box of this.activeColliders) {
+            if (enemy.spec.position.x >= box.minX && enemy.spec.position.x <= box.maxX &&
+                enemy.spec.position.z >= box.minZ && enemy.spec.position.z <= box.maxZ &&
+                box.maxY <= enemy.spec.position.y + 0.5 && box.maxY > g) {
+              g = box.maxY;
+            }
+          }
+          bossExt.bossGroundY = g > -Infinity ? g : enemy.spec.position.y;
+        }
+        const baseY = bossExt.bossGroundY;
+        enemy.yaw = Math.atan2(this.playerPos.x - enemy.pos.x, this.playerPos.z - enemy.pos.z);
+        if (enemy.state === 'patrol' || enemy.state === 'chase') {
+          enemy.state = 'chase';
+          const dx = this.playerPos.x - enemy.pos.x;
+          const dz = this.playerPos.z - enemy.pos.z;
+          const dl = Math.hypot(dx, dz) || 1;
+          if (distToPlayer > reach - 0.4) {
+            const spd = xl ? 5.4 : 4.6;
+            enemy.pos.x += (dx / dl) * spd * dt;
+            enemy.pos.z += (dz / dl) * spd * dt;
+          }
+          enemy.pos.y = THREE.MathUtils.damp(enemy.pos.y, baseY, 6, dt);
+          if (enemy.cooldown <= 0 && distToPlayer < (xl ? 16 : 12)) {
+            boss.bossAtk =
+              distToPlayer < reach + 0.8
+                ? 'combo'
+                : xl && distToPlayer > 6 && Math.random() < 0.4
+                  ? 'breath'
+                  : distToPlayer < 6.5
+                    ? 'slam'
+                    : 'charge';
+            enemy.state = 'windup';
+            enemy.stateTimer = boss.bossAtk === 'breath' ? 0.95 : 0.6;
+            this.sound.playEnemyTelegraph('boss');
+          }
+        } else if (enemy.state === 'windup') {
+          enemy.stateTimer -= dt;
+          const bs = enemy.group.userData.bossScale ?? 1;
+          enemy.group.scale.setScalar(bs * (1 + Math.sin(elapsed * 28) * 0.05));
+          if (enemy.stateTimer <= 0) {
+            enemy.state = 'attack';
+            boss.bossHit = false;
+            enemy.stateTimer =
+              boss.bossAtk === 'combo' ? 1.5 : boss.bossAtk === 'charge' ? 0.7 : boss.bossAtk === 'slam' ? 0.85 : 1.15;
+            this.sound.playEnemyAttack('miniboss');
+            if (boss.bossAtk === 'charge') {
+              const dl = distToPlayer || 1;
+              boss.chargeDir = {
+                x: (this.playerPos.x - enemy.pos.x) / dl,
+                z: (this.playerPos.z - enemy.pos.z) / dl,
+              };
+            }
+          }
+        } else if (enemy.state === 'attack') {
+          enemy.stateTimer -= dt;
+          if (boss.bossAtk === 'combo') {
+            const t = enemy.stateTimer;
+            const inWindow = (t < 1.2 && t > 1.05) || (t < 0.8 && t > 0.65) || (t < 0.4 && t > 0.25);
+            if (inWindow && !boss.bossHit && distToPlayer < reach + 0.8) {
+              this.applyPlayerDamage(enemy.spec.damage, false, enemy.pos);
+              boss.bossHit = true;
+            }
+            if ((t < 1.05 && t > 0.8) || (t < 0.65 && t > 0.4) || t < 0.25) boss.bossHit = false;
+          } else if (boss.bossAtk === 'charge') {
+            const prevCh = { x: enemy.pos.x, y: enemy.pos.y, z: enemy.pos.z };
+            enemy.pos.x += boss.chargeDir.x * (xl ? 19 : 16) * dt;
+            enemy.pos.z += boss.chargeDir.z * (xl ? 19 : 16) * dt;
+            const chRes = resolveEnemyCollision(
+              prevCh,
+              enemy.pos,
+              colRadius,
+              colHeight,
+              this.activeColliders,
+              this.activeProg(),
+              { isAerial: false, checkCliffEdge: true },
+            );
+            enemy.pos.x = chRes.pos.x;
+            enemy.pos.z = chRes.pos.z;
+            if (!boss.bossHit && distToPlayer < 2.0) {
+              this.applyPlayerDamage(enemy.spec.damage, false, enemy.pos);
+              boss.bossHit = true;
+            }
+          } else if (boss.bossAtk === 'slam') {
+            if (enemy.stateTimer > 0.42) {
+              enemy.pos.y += dt * 8;
+            } else if (enemy.pos.y > baseY + 0.15) {
+              enemy.pos.y -= dt * 30;
+            } else if (!boss.bossHit) {
+              boss.bossHit = true;
+              enemy.pos.y = baseY;
+              this.emitParticles(enemy.pos.x, enemy.pos.y + 0.4, enemy.pos.z, 36, 0xff5a1a, 9, 0.8);
+              if (distToPlayer < 5.4) this.applyPlayerDamage(enemy.spec.damage + 6, false, enemy.pos);
+            }
+          } else if (boss.bossAtk === 'breath') {
+            if (enemy.stateTimer < 0.75) {
+              const bx = enemy.pos.x + Math.sin(enemy.yaw) * 3;
+              const bz = enemy.pos.z + Math.cos(enemy.yaw) * 3;
+              this.emitParticles(bx, enemy.pos.y + 1.8, bz, 4, 0xff7a1a, 8, 0.5);
+              if (!boss.bossHit && distToPlayer < 9.5) {
+                const dxp = this.playerPos.x - enemy.pos.x;
+                const dzp = this.playerPos.z - enemy.pos.z;
+                let da = Math.abs(Math.atan2(dxp, dzp) - enemy.yaw);
+                if (da > Math.PI) da = Math.PI * 2 - da;
+                if (da < 0.55) {
+                  this.applyPlayerDamage(enemy.spec.damage - 4, false, enemy.pos);
+                  boss.bossHit = true;
+                }
+              }
+            }
+          }
+          if (enemy.stateTimer <= 0) {
+            enemy.state = 'recover';
+            enemy.stateTimer = 0.75;
+            enemy.cooldown = xl ? 1.0 : 1.5;
+            enemy.group.scale.setScalar(enemy.group.userData.bossScale ?? 1);
+          }
+        } else if (enemy.state === 'recover') {
+          enemy.stateTimer -= dt;
+          enemy.pos.y = THREE.MathUtils.damp(enemy.pos.y, baseY, 6, dt);
+          if (enemy.stateTimer <= 0) enemy.state = 'chase';
+        }
+        const bossPrev = { x: enemy.pos.x, y: enemy.pos.y, z: enemy.pos.z };
+        const bossRes = resolveEnemyCollision(
+          bossPrev,
+          enemy.pos,
+          colRadius,
+          colHeight,
+          this.activeColliders,
+          this.activeProg(),
+          { isAerial: false, checkCliffEdge: true },
+        );
+        enemy.pos.x = bossRes.pos.x;
+        enemy.pos.z = bossRes.pos.z;
       } else if (enemy.spec.kind === 'fireslug') {
         // POLICY: Lava Leaper (parabolic jumps toward player!)
+        if (this.hellGraceTimer > 0) {
+          enemy.group.position.copy(enemy.pos);
+          continue;
+        }
         if (enemy.state === 'patrol' || enemy.state === 'chase') {
           if (distToPlayer < 22) {
             enemy.state = 'chase';
@@ -2809,7 +4661,7 @@ export class QueensDomainEngine {
                 colRadius,
                 colHeight,
                 this.activeColliders,
-                this.progression,
+                this.activeProg(),
                 { isAerial: false, checkCliffEdge: true },
               );
               enemy.pos.x = colRes.pos.x;
@@ -2834,7 +4686,7 @@ export class QueensDomainEngine {
                   colRadius,
                   colHeight,
                   this.activeColliders,
-                  this.progression,
+                  this.activeProg(),
                   { isAerial: false, checkCliffEdge: true },
                 );
                 enemy.pos.x = slideRes.pos.x;
@@ -2863,7 +4715,7 @@ export class QueensDomainEngine {
                     colRadius,
                     colHeight,
                     this.activeColliders,
-                    this.progression,
+                    this.activeProg(),
                     { isAerial: false, checkCliffEdge: true },
                   );
                   enemy.pos.x = sepRes.pos.x;
@@ -2964,6 +4816,20 @@ export class QueensDomainEngine {
         }
       }
 
+      // Buches du feu de camp : une boule de feu allume le feu (regen permanente)
+      if (!hit && !this.isPh() && !this.progression.campfireLit &&
+          fb.pos.distanceTo(_v1.set(47, 0.9, 92)) < 2.2) {
+        this.progression.campfireLit = true;
+        if (this.world.campfire) {
+          this.world.campfire.userData.flameGroup.visible = true;
+          this.world.campfire.userData.light.intensity = 3.2;
+        }
+        this.sound.playKeyOrChest();
+        this.emitParticles(47, 1.0, 92, 26, 0xff7722, 6.0, 0.7);
+        this.showBanner('Feu de camp allume ! Regeneration +1 PV/s permanente.', 4, { important: true });
+        hit = true;
+      }
+
       // World wall/boulder/floor hit check
       if (!hit) {
         for (const box of this.activeColliders) {
@@ -2971,6 +4837,7 @@ export class QueensDomainEngine {
           if (box.tag === 'drawbridge_raised' && this.progression.drawbridgeLowered) continue;
           if (box.tag === 'drawbridge_lowered' && !this.progression.drawbridgeLowered) continue;
           if (box.tag === 'boss_gate' && this.progression.miniBossDefeated) continue;
+          if (box.tag === 'demon_gate' && this.progression.demonDefeated) continue;
           if (
             fb.pos.x >= box.minX - 0.25 &&
             fb.pos.x <= box.maxX + 0.25 &&
@@ -3025,6 +4892,20 @@ export class QueensDomainEngine {
   }
 
   private updateAnimationsAndWorld(dt: number, elapsed: number) {
+    for (const enemy of this.enemies) {
+      if (enemy.hitFlashTimer > 0) {
+        enemy.hitFlashTimer = Math.max(0, enemy.hitFlashTimer - dt);
+        if (!enemy.hitFlashActive && enemy.hitFlashTimer > 0) {
+          enemy.hitFlashActive = true;
+          this.setEnemyHitFlash(enemy, true);
+        }
+      }
+      if (enemy.hitFlashTimer === 0 && enemy.hitFlashActive) {
+        enemy.hitFlashActive = false;
+        this.setEnemyHitFlash(enemy, false);
+      }
+    }
+
     // Drawbridge lowering animation
     const targetDbAngle = this.progression.drawbridgeLowered ? 0 : -Math.PI * 0.47;
     this.drawbridgeAngle = THREE.MathUtils.damp(this.drawbridgeAngle, targetDbAngle, 6.5, dt);
@@ -3039,6 +4920,11 @@ export class QueensDomainEngine {
     const targetChestAngle = this.progression.chestOpened ? -1.4 : 0;
     this.chestLidAngle = THREE.MathUtils.damp(this.chestLidAngle, targetChestAngle, 7, dt);
     this.world.chestGroup.userData.lidPivot.rotation.x = this.chestLidAngle;
+    if (this.bowChestLid) {
+      const bowLidTarget = this.isPh() && this.phProgression.hasBow ? -1.15 : 0;
+      this.bowChestLidAngle = THREE.MathUtils.damp(this.bowChestLidAngle, bowLidTarget, 6, dt);
+      this.bowChestLid.rotation.x = this.bowChestLidAngle;
+    }
 
     // Flame flicker & Hell relic spin
     for (let i = 0; i < this.world.flameMeshes.length; i++) {
@@ -3099,29 +4985,31 @@ export class QueensDomainEngine {
     if (this.rightSwingTimer > 0) {
       this.rightSwingTimer = Math.max(0, this.rightSwingTimer - dt);
       const t = 1 - this.rightSwingTimer / Math.max(0.01, this.rightSwingDuration);
-      if (this.combat.rightWeapon === 'sword') {
+      if (this.combat.rightWeapon === 'sword' || this.combat.rightWeapon === 'pickaxe') {
+        const meleeRig = this.combat.rightWeapon === 'pickaxe' ? this.pickaxeRig : this.swordRig;
         const hitThreshold = this.lungeAnimActive ? 0.22 : 0.35;
         if (t > hitThreshold && !this.swordHitDelivered) {
           this.swordHitDelivered = true;
           this.deliverSwordHit();
         }
         if (this.lungeAnimActive) {
-          // Point sword straight forward (-Z) and thrust toward target during sprint lunge
-          const thrust = t < 0.72 ? Math.sin(Math.min(1, t / 0.25) * Math.PI * 0.5) : 1 - (t - 0.72) / 0.28;
-          this.swordRig.position.set(
+          // Point weapon straight forward (-Z) and thrust toward target during sprint lunge
+          const extend = Math.sin(Math.min(1, t / 0.25) * Math.PI * 0.5);
+          const thrust = !this.lungeWasAirborne && t >= 0.72 ? 1 - (t - 0.72) / 0.28 : extend;
+          meleeRig.position.set(
             0.42 - thrust * 0.16,
             -0.38 + thrust * 0.14,
             -0.58 - thrust * 0.38,
           );
-          this.swordRig.rotation.set(
+          meleeRig.rotation.set(
             -0.28 - thrust * (Math.PI * 0.5 - 0.24),
             -0.18 + thrust * 0.22,
             0.16 - thrust * 0.12,
           );
         } else {
           const slash = Math.sin(t * Math.PI);
-          this.swordRig.position.set(0.42 - slash * 0.38, -0.38 + slash * 0.1, -0.58 - slash * 0.14);
-          this.swordRig.rotation.set(-slash * 1.15, slash * 0.65, slash * 0.9);
+          meleeRig.position.set(0.42 - slash * 0.38, -0.38 + slash * 0.1, -0.58 - slash * 0.14);
+          meleeRig.rotation.set(-slash * 1.15, slash * 0.65, slash * 0.9);
         }
       } else if (this.combat.rightWeapon === 'mace') {
         const hitThreshold = this.lungeAnimActive ? 0.26 : 0.42;
@@ -3130,7 +5018,8 @@ export class QueensDomainEngine {
           this.deliverSwordHit();
         }
         if (this.lungeAnimActive) {
-          const thrust = t < 0.7 ? Math.sin(Math.min(1, t / 0.25) * Math.PI * 0.5) : 1 - (t - 0.7) / 0.3;
+          const extend = Math.sin(Math.min(1, t / 0.25) * Math.PI * 0.5);
+          const thrust = !this.lungeWasAirborne && t >= 0.7 ? 1 - (t - 0.7) / 0.3 : extend;
           this.maceRig.position.set(0.41 - thrust * 0.18, -0.36 + thrust * 0.12, -0.58 - thrust * 0.34);
           this.maceRig.rotation.set(-0.3 - thrust * 1.25, -0.1, 0.1);
         } else {
@@ -3141,12 +5030,22 @@ export class QueensDomainEngine {
         }
       } else {
         const thrust = Math.sin(t * Math.PI);
-        this.staffRig.position.set(0.42, -0.42 + thrust * 0.08, -0.62 - thrust * 0.22);
-        this.staffRig.rotation.set(-thrust * 0.45, 0, 0);
+        const casterRig = this.combat.rightWeapon === 'raystaff' ? this.raystaffRig : this.staffRig;
+        casterRig.position.set(0.42, -0.42 + thrust * 0.08, -0.62 - thrust * 0.22);
+        casterRig.rotation.set(-thrust * 0.45, 0, 0);
       }
-      if (this.rightSwingTimer <= 0) {
+      if (this.rightSwingTimer <= 0 && this.playerGrounded) {
         this.lungeAnimActive = false;
       }
+    } else if (this.lungeAnimActive && (!this.playerGrounded || this.lungeLandingTimer > 0)) {
+      const meleeRig =
+        this.combat.rightWeapon === 'pickaxe'
+          ? this.pickaxeRig
+          : this.combat.rightWeapon === 'mace'
+          ? this.maceRig
+          : this.swordRig;
+      meleeRig.position.set(0.26, -0.24, -0.96);
+      meleeRig.rotation.set(-1.61, 0.04, 0.04);
     } else {
       this.lungeAnimActive = false;
       const sprintTilt = this.combat.isSprinting ? 0.34 : 0;
@@ -3157,21 +5056,89 @@ export class QueensDomainEngine {
       this.maceRig.rotation.set(-0.22 - sprintTilt, -0.14, 0.12 + sprintTilt * 0.3);
       this.staffRig.position.set(0.42 + bobX, -0.44 - bobY - sprintBack * 0.5, -0.62 + sprintBack);
       this.staffRig.rotation.set(-0.2 - sprintTilt, 0, 0);
+      this.pickaxeRig.position.set(0.42 + bobX, -0.42 - bobY - sprintBack * 0.5, -0.58 + sprintBack);
+      this.pickaxeRig.rotation.set(-0.26 - sprintTilt, -0.16, 0.14 + sprintTilt * 0.35);
+      this.raystaffRig.position.set(0.42 + bobX, -0.44 - bobY - sprintBack * 0.5, -0.62 + sprintBack);
+      this.raystaffRig.rotation.set(-0.2 - sprintTilt, 0, 0);
+    }
+
+    if (this.diveAttackActive || this.diveAttackGroundHoldTimer > 0) {
+      const diveRig =
+        this.combat.rightWeapon === 'pickaxe'
+          ? this.pickaxeRig
+          : this.combat.rightWeapon === 'mace'
+          ? this.maceRig
+          : this.swordRig;
+      if (this.diveAttackActive) {
+        diveRig.position.set(0.38, -0.28, -0.68);
+      } else {
+        diveRig.position.set(0.38, -0.34, -0.72);
+      }
+      diveRig.rotation.set(-2.7, 0.08, 0.08);
     }
 
     if (this.staffRig.userData.orb) {
       this.staffRig.userData.orb.rotation.y = elapsed * 2.5;
     }
+    if (this.raystaffRig.userData.orb) {
+      this.raystaffRig.userData.orb.rotation.y = elapsed * 3.2;
+    }
+
+    // Flammes du monde Prince House (braseros, bougies)
+    if (this.phWorld) {
+      for (let i = 0; i < this.phWorld.flameMeshes.length; i++) {
+        const f = this.phWorld.flameMeshes[i];
+        const s = 0.9 + Math.sin(elapsed * 17 + i * 1.9) * 0.17;
+        f.scale.set(1, s, 1);
+      }
+    }
+
+    // Rayon hitscan : extinction du visuel
+    // decay des flashs destructibles
+    for (let i = this.phFlashes.length - 1; i >= 0; i--) {
+      const f = this.phFlashes[i];
+      f.t -= dt;
+      if (f.t <= 0) {
+        f.mat.emissiveIntensity = 0;
+        this.phFlashes.splice(i, 1);
+      } else {
+        f.mat.emissiveIntensity = Math.min(1, f.t / 0.18);
+      }
+    }
+
+    if (this.rayBeamTimer > 0) {
+      this.rayBeamTimer = Math.max(0, this.rayBeamTimer - dt);
+      if (this.rayBeamTimer <= 0 && this.rayBeamMesh) {
+        this.rayBeamMesh.visible = false;
+      }
+    }
 
     // Zone fog color interpolation (stronger retro PS1 mist)
     const zoneProbe = this.isFreecamActive() ? this.freecamPos : this.playerPos;
-    this.currentZone = detectZone(zoneProbe, this.combat.isFallingInPit);
-    const targetHex = ZONE_FOG_COLORS[this.currentZone];
-    _tmpColor.setHex(targetHex);
-    (this.scene.background as THREE.Color).lerp(_tmpColor, 1 - Math.exp(-3 * dt));
-    if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.color.lerp(_tmpColor, 1 - Math.exp(-3 * dt));
-      const targetDensity =
+    let targetHex: number;
+    let targetDensity: number;
+    if (this.isPh()) {
+      const phZone = detectPhZone(zoneProbe);
+      this.currentPhZone = phZone;
+      this.currentZone = 'bridge'; // valeur neutre, non utilisée en mode PH
+      targetHex = PH_ZONE_FOG_COLORS[phZone];
+      if (this.phProgression.dynamicFlags['ph_dead_world']) targetHex = 0x0d0d12;
+      targetDensity =
+        phZone === 'ph_tower'
+          ? 0.052
+          : phZone === 'ph_mine' || phZone === 'ph_tomb' || phZone === 'ph_sanctum'
+          ? 0.068
+          : phZone === 'ph_swamp' || phZone === 'ph_lighthouse'
+          ? 0.064
+          : phZone === 'ph_volcano' || phZone === 'ph_heart'
+          ? 0.058
+          : phZone === 'ph_void'
+          ? 0.07
+          : 0.042;
+    } else {
+      this.currentZone = detectZone(zoneProbe, this.combat.isFallingInPit);
+      targetHex = ZONE_FOG_COLORS[this.currentZone];
+      targetDensity =
         this.currentZone === 'hell' || this.currentZone === 'falling'
           ? 0.058
           : this.currentZone === 'swamp'
@@ -3183,6 +5150,13 @@ export class QueensDomainEngine {
           : this.isFreecamActive()
           ? 0.038
           : 0.045;
+    }
+    // éditeur : brouillard très léger pour voir loin dans les deux mondes
+    if (this.phase === 'editor') targetDensity = 0.008;
+    _tmpColor.setHex(targetHex);
+    (this.scene.background as THREE.Color).lerp(_tmpColor, 1 - Math.exp(-3 * dt));
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.lerp(_tmpColor, 1 - Math.exp(-3 * dt));
       this.scene.fog.density = THREE.MathUtils.damp(this.scene.fog.density, targetDensity, 3, dt);
     }
   }
@@ -3226,40 +5200,55 @@ export class QueensDomainEngine {
     const sx = (Math.random() - 0.5) * shake * 0.14;
     const sy = (Math.random() - 0.5) * shake * 0.14;
 
+    const targetEye = this.crouching ? CROUCH_EYE_HEIGHT : EYE_HEIGHT;
+    const eyeSpeed = targetEye < this.eyeHeightSmooth ? 26 : 12;
+    this.eyeHeightSmooth += (targetEye - this.eyeHeightSmooth) * Math.min(1, dt * eyeSpeed);
     this.camera.position.set(
       this.playerPos.x + sx,
-      this.playerPos.y + EYE_HEIGHT + Math.abs(Math.sin(this.walkBobPhase)) * 0.04 + sy,
+      this.playerPos.y + this.eyeHeightSmooth + Math.abs(Math.sin(this.walkBobPhase)) * 0.04 + sy,
       this.playerPos.z,
     );
-    _euler.set(this.pitch, this.yaw, 0, 'YXZ');
+    _euler.set(this.pitch, this.yaw, this.cineRoll, 'YXZ');
     this.camera.quaternion.setFromEuler(_euler);
   }
 
   private syncSkyboxToCamera() {
     this.world.skyboxMesh.position.copy(this.camera.position);
     this.world.skyboxMesh.visible =
+      !this.isPh() &&
       !this.combat.isFallingInPit &&
       this.currentZone !== 'hell' &&
       this.camera.position.y > -80;
   }
 
-  private pushHudSnapshot() {
-    const activeInteractables = this.interactables.filter((item) => {
-      if (item.id === 'cp_courtyard' && !this.progression.miniBossDefeated) return false;
-      if (item.id === 'drawbridge_lever' && this.progression.drawbridgeLowered) return false;
-      if (item.id === 'upper_chest' && this.progression.chestOpened) return false;
-      return true;
-    });
+  private isBossEncounterVisible(enemy: ActiveEnemy) {
+    if (this.isPh()) {
+      return enemy.spec.id === 'ph_demon_xl' && this.playerPos.z < -174 && this.playerPos.y < 0;
+    }
+    if (enemy.spec.id === 'miniboss_sentinel') {
+      const inCourtyard = this.playerPos.x > -13.5 && this.playerPos.x < 13.5 && this.playerPos.z > -61 && this.playerPos.z < -31.5;
+      const inWestWing = this.playerPos.x > -28 && this.playerPos.x < -13.5 && this.playerPos.z > -54 && this.playerPos.z < -38;
+      const inEastWing = this.playerPos.x > 13.5 && this.playerPos.x < 28 && this.playerPos.z > -54 && this.playerPos.z < -38;
+      return (inCourtyard || inWestWing || inEastWing) && this.playerPos.y > -1 && this.playerPos.y < 7;
+    }
+    if (enemy.spec.id === 'demon_gatekeeper') {
+      return this.playerPos.y < -200 && this.playerPos.z > 96 && this.playerPos.z < 126;
+    }
+    return false;
+  }
 
+  private pushHudSnapshot() {
     const near = this.isPlayableActive()
-      ? findNearestInteractable(this.playerPos, activeInteractables)
+      ? findNearestInteractable(this.playerPos, this.getActiveInteractables())
       : null;
-    const boss = this.enemies.find(
-      (e) => e.spec.kind === 'miniboss' && e.state !== 'dead' && this.currentZone === 'courtyard',
-    );
+    const boss = this.enemies
+      .filter((e) => (e.spec.kind === 'miniboss' || e.spec.kind === 'demon') && e.state !== 'dead')
+      .filter((e) => this.isBossEncounterVisible(e))
+      .sort((a, b) => a.pos.distanceTo(this.playerPos) - b.pos.distanceTo(this.playerPos))[0];
 
     this.onHudUpdate({
       phase: this.phase,
+      worldMode: this.worldMode,
       hp: Math.round(this.combat.hp),
       maxHp: this.combat.maxHp,
       mana: Math.round(this.combat.mana),
@@ -3267,12 +5256,29 @@ export class QueensDomainEngine {
       hasMagicStaff: this.progression.hasMagicStaff,
       hasMace: this.progression.hasMace,
       hasChestKey: this.progression.hasChestKey,
+      hasPickaxe: this.isPh() && this.phProgression.hasPickaxe,
+      hasRayStaff: this.isPh() && this.phProgression.hasRayStaff,
+      hasBow: this.isPh() && this.phProgression.hasBow,
+      phItems: this.isPh()
+        ? {
+            pickaxe: this.phProgression.hasPickaxe,
+            templeKey: this.phProgression.hasTempleKey,
+            obsidianBoots: this.phProgression.hasObsidianBoots,
+            doubleJump: this.phProgression.hasDoubleJump,
+            divingSuit: this.phProgression.hasDivingSuit,
+            rayStaff: this.phProgression.hasRayStaff,
+            bow: this.phProgression.hasBow,
+          }
+        : null,
+      activeNoteId: this.activeNoteId,
+      phFade: this.phFade,
+      oxygen: this.isPh() && (this.playerInWater || this.oxygen < 100) ? Math.round(this.oxygen) : null,
       rightWeapon: this.combat.rightWeapon,
       isBlocking: this.combat.isBlocking,
       isSprinting: this.combat.isSprinting,
-      zone: this.currentZone,
-      zoneLabel: ZONE_LABELS[this.currentZone],
-      activeCheckpoint: this.progression.activeCheckpoint,
+      zone: this.isPh() ? this.currentPhZone : this.currentZone,
+      zoneLabel: this.isPh() ? PH_ZONE_LABELS[this.currentPhZone] : ZONE_LABELS[this.currentZone],
+      activeCheckpoint: this.isPh() ? this.phProgression.activeCheckpoint : this.progression.activeCheckpoint,
       interactPrompt: near ? near.label : null,
       bannerMessage: this.bannerTimer > 0 ? this.bannerMessage : null,
       bossHp: boss ? Math.round(boss.hp) : null,
@@ -3318,6 +5324,8 @@ export class QueensDomainEngine {
         this.updatePlayer(dt);
         this.updateEnemies(dt, elapsed);
         this.updateFireballs(dt);
+        this.updateBoomerang(dt);
+        this.updateArrows(dt);
       }
       this.updateAnimationsAndWorld(dt, elapsed);
       this.updateParticles(dt);
@@ -3327,6 +5335,13 @@ export class QueensDomainEngine {
         this.hudSyncTimer = 0;
         this.pushHudSnapshot();
       }
+      // sauvegarde aventure toutes les 3 s (phase playing uniquement — jamais en playtest éditeur)
+      this.phSaveTimer += rawDt; // temps réel — la sauvegarde ne dépend pas du framerate
+      if (this.phSaveTimer >= 3) {
+        this.phSaveTimer = 0;
+        if (this.isPh()) this.savePhProgression();
+        else this.saveProtoProgression();
+      }
     } else if (this.phase === 'editor') {
       if (this.editorMode === 'playtest') {
         if (this.hitstopTimer > 0) {
@@ -3335,6 +5350,8 @@ export class QueensDomainEngine {
           this.updatePlayer(dt);
           this.updateEnemies(dt, elapsed);
           this.updateFireballs(dt);
+          this.updateBoomerang(dt);
+          this.updateArrows(dt);
         }
       } else {
         this.updateFreecam(dt);
@@ -3395,6 +5412,10 @@ export class QueensDomainEngine {
     this.xyzGizmo.dispose();
     for (const d of this.world.disposables) {
       d.dispose();
+    }
+    if (this.phWorld) {
+      disposePhWorld(this.scene, this.phWorld);
+      this.phWorld = null;
     }
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

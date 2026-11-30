@@ -35,6 +35,7 @@ interface EditorOverlayProps {
   onImportJson: (raw: string) => boolean;
   onResetLevel: () => void;
   onExitEditor: () => void;
+  onSwitchWorld: () => void;
 }
 
 const STROKE_COLORS = ['#ff3b3b', '#ffd03b', '#3be8ff', '#5cff6d'];
@@ -44,6 +45,7 @@ const ENEMY_SWATCH: Record<EnemyKind, string> = {
   bat: '#5a3d7a',
   fireslug: '#e04f1a',
   miniboss: '#a82424',
+  demon: '#ff4a1a',
 };
 
 export const EditorOverlay: React.FC<EditorOverlayProps> = ({
@@ -70,6 +72,7 @@ export const EditorOverlay: React.FC<EditorOverlayProps> = ({
   onImportJson,
   onResetLevel,
   onExitEditor,
+  onSwitchWorld,
 }) => {
   const [uiHidden, setUiHidden] = useState(false);
   const [showJsonModal, setShowJsonModal] = useState(false);
@@ -92,6 +95,13 @@ export const EditorOverlay: React.FC<EditorOverlayProps> = ({
       window.removeEventListener('drop', endDrag);
     };
   }, []);
+
+  useEffect(() => {
+    if (hud.editorTool !== 'draw' && isDrawingRef.current) {
+      isDrawingRef.current = false;
+      setDraftPoints([]);
+    }
+  }, [hud.editorTool]);
 
   const isFreecam = hud.editorMode === 'freecam';
   const annotationCaptureActive = isFreecam && (hud.editorTool === 'marker' || hud.editorTool === 'draw');
@@ -371,6 +381,20 @@ export const EditorOverlay: React.FC<EditorOverlayProps> = ({
 
               <button
                 type="button"
+                data-testid="editor-switch-world-btn"
+                onClick={onSwitchWorld}
+                title="Basculer entre le Prototype et l'Aventure (sauvegarde automatique)"
+                className={`px-3 py-1.5 border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                  hud.worldMode === 'princehouse'
+                    ? 'bg-[#12305a] hover:bg-[#1a4076] border-[#5a8ec8] text-[#bfe0ff]'
+                    : 'bg-[#3a2a12] hover:bg-[#4d3a1a] border-[#c89e5a] text-[#ffd98e]'
+                }`}
+              >
+                {hud.worldMode === 'princehouse' ? 'Monde : Aventure' : 'Monde : Prototype'}
+              </button>
+
+              <button
+                type="button"
                 data-testid="editor-mode-playtest-btn"
                 onClick={() => onSetMode('playtest')}
                 className="px-3 py-1.5 bg-[#7a1e1e] hover:bg-[#962626] border border-[#c99e4c] text-[#f7ecd5] text-xs font-bold cursor-pointer whitespace-nowrap"
@@ -467,7 +491,7 @@ export const EditorOverlay: React.FC<EditorOverlayProps> = ({
                     : 'bg-[#1c1622] text-[#e8dac0] border-[#4d3f32] hover:bg-[#2a2133]'
                 }`}
               >
-                Marqueur ! [E]
+                Marqueur ! [E maintenu]
               </button>
               <button
                 type="button"
@@ -479,7 +503,7 @@ export const EditorOverlay: React.FC<EditorOverlayProps> = ({
                     : 'bg-[#1c1622] text-[#e8dac0] border-[#4d3f32] hover:bg-[#2a2133]'
                 }`}
               >
-                Dessin [R]
+                Dessin [R maintenu]
               </button>
 
               {hud.editorTool === 'draw' && (

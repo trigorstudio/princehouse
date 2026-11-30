@@ -1234,3 +1234,271 @@ export function createXyzGizmoModel(): XyzGizmoRig {
   };
 }
 
+
+export function createPickaxeViewModel(tex: Ps1Textures): THREE.Group {
+  const g = new THREE.Group();
+
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: tex.woodPlanks,
+    color: 0xd8b890,
+    roughness: 0.85,
+    metalness: 0.05,
+    flatShading: true,
+  });
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0x8a95a4,
+    roughness: 0.3,
+    metalness: 0.85,
+    flatShading: true,
+  });
+
+  // Manche — légèrement fuselé, pommeau en bas
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.034, 0.66, 6), woodMat);
+  shaft.position.y = 0.06;
+  g.add(shaft);
+  const pommel = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.045, 0.05, 6), woodMat);
+  pommel.position.y = -0.26;
+  g.add(pommel);
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.14, 6), new THREE.MeshStandardMaterial({ color: 0x4a2e1a, roughness: 0.9, flatShading: true }));
+  grip.position.y = -0.12;
+  g.add(grip);
+
+  // Tête dans l'axe de visée : bec avant recourbé + panne plate arrière
+  const headBar = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.055, 0.3), steelMat);
+  headBar.position.set(0, 0.42, -0.01);
+  g.add(headBar);
+
+  // bec avant : bras incliné puis pointe qui plonge
+  const beakArm = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.16), steelMat);
+  beakArm.position.set(0, 0.4, -0.2);
+  beakArm.rotation.x = -0.4;
+  g.add(beakArm);
+  const beakTip = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.17, 5), steelMat);
+  beakTip.position.set(0, 0.335, -0.27);
+  beakTip.rotation.x = 2.35;
+  g.add(beakTip);
+
+  // panne arrière : bras incliné + lame plate verticale
+  const adzeArm = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.13), steelMat);
+  adzeArm.position.set(0, 0.405, 0.14);
+  adzeArm.rotation.x = 0.55;
+  g.add(adzeArm);
+  const adze = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.022), steelMat);
+  adze.position.set(0, 0.355, 0.205);
+  adze.rotation.x = 0.85;
+  g.add(adze);
+
+  // Collier de serrage
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.038, 0.06, 6), steelMat);
+  collar.position.y = 0.36;
+  g.add(collar);
+
+  return g;
+}
+
+export function createRayStaffViewModel(tex: Ps1Textures): THREE.Group {
+  const g = new THREE.Group();
+
+  const darkMetal = new THREE.MeshStandardMaterial({
+    color: 0x2e3440,
+    roughness: 0.35,
+    metalness: 0.85,
+    flatShading: true,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xc29238,
+    roughness: 0.3,
+    metalness: 0.85,
+    flatShading: true,
+  });
+  const crystalMat = new THREE.MeshStandardMaterial({
+    color: 0x66e0ff,
+    emissive: 0x22aaff,
+    emissiveIntensity: 1.8,
+    roughness: 0.1,
+    metalness: 0.1,
+    flatShading: true,
+  });
+
+  // Corps principal du bâton (tube métallique)
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.9, 6), darkMetal);
+  shaft.position.y = 0.1;
+  g.add(shaft);
+
+  // Anneaux laiton
+  for (const y of [-0.2, 0.16, 0.44]) {
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.035, 6), brassMat);
+    ring.position.y = y;
+    g.add(ring);
+  }
+
+  // Cristal émetteur du rayon
+  const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.085, 0), crystalMat);
+  crystal.position.y = 0.62;
+  crystal.scale.y = 1.5;
+  g.add(crystal);
+  g.userData.orb = crystal;
+
+  // Ailettes de focalisation
+  for (let i = 0; i < 4; i++) {
+    const angle = (i * Math.PI) / 2;
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.14, 0.05), brassMat);
+    fin.position.set(Math.cos(angle) * 0.06, 0.56, Math.sin(angle) * 0.06);
+    fin.rotation.y = -angle;
+    g.add(fin);
+  }
+
+  return g;
+}
+
+export function createDemonModel(_tex: Ps1Textures): THREE.Group {
+  const g = new THREE.Group();
+  const skin = new THREE.MeshStandardMaterial({ color: 0x7a1a10, roughness: 0.85, metalness: 0.05, flatShading: true });
+  const darkSkin = new THREE.MeshStandardMaterial({ color: 0x420c06, roughness: 0.9, metalness: 0.02, flatShading: true });
+  const hornMat = new THREE.MeshStandardMaterial({ color: 0x2a2018, roughness: 0.6, flatShading: true });
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0xffcf3a, emissive: 0xff9a1a, emissiveIntensity: 1.8 });
+  const mk = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    g.add(m);
+    return m;
+  };
+  mk(new THREE.BoxGeometry(0.62, 1.15, 0.52), darkSkin, -0.38, 0.58, 0);
+  mk(new THREE.BoxGeometry(0.62, 1.15, 0.52), darkSkin, 0.38, 0.58, 0);
+  mk(new THREE.BoxGeometry(1.7, 1.55, 1.05), skin, 0, 1.9, 0);
+  mk(new THREE.BoxGeometry(1.15, 0.95, 0.92), skin, 0, 3.12, 0);
+  const hornL = mk(new THREE.ConeGeometry(0.21, 1.2, 5), hornMat, -0.62, 3.9, 0);
+  hornL.rotation.z = 0.55;
+  const hornR = mk(new THREE.ConeGeometry(0.21, 1.2, 5), hornMat, 0.62, 3.9, 0);
+  hornR.rotation.z = -0.55;
+  mk(new THREE.BoxGeometry(0.5, 1.75, 0.5), skin, -1.18, 1.95, 0);
+  mk(new THREE.BoxGeometry(0.5, 1.75, 0.5), skin, 1.18, 1.95, 0);
+  const clawL = mk(new THREE.ConeGeometry(0.16, 0.6, 4), hornMat, -1.18, 0.85, 0.18);
+  clawL.rotation.x = Math.PI;
+  const clawR = mk(new THREE.ConeGeometry(0.16, 0.6, 4), hornMat, 1.18, 0.85, 0.18);
+  clawR.rotation.x = Math.PI;
+  mk(new THREE.BoxGeometry(0.2, 0.12, 0.06), eyeMat, -0.28, 3.2, 0.48);
+  mk(new THREE.BoxGeometry(0.2, 0.12, 0.06), eyeMat, 0.28, 3.2, 0.48);
+  g.traverse((c) => {
+    c.castShadow = true;
+  });
+  return g;
+}
+
+/** Mage Noir — boss final de l'aventure : robe flottante sombre, capuche, yeux violets, baton orbe. */
+export function createBlackmageModel(_tex: Ps1Textures): THREE.Group {
+  const g = new THREE.Group();
+  const robe = new THREE.MeshStandardMaterial({ color: 0x16102a, roughness: 0.9, flatShading: true });
+  const robeDark = new THREE.MeshStandardMaterial({ color: 0x0c081a, roughness: 0.95, flatShading: true });
+  const trim = new THREE.MeshStandardMaterial({ color: 0x5a2a8a, roughness: 0.6, emissive: 0x3a1a6a, emissiveIntensity: 0.5, flatShading: true });
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0xc060ff, emissive: 0xa040ff, emissiveIntensity: 2.2 });
+  const orbMat = new THREE.MeshStandardMaterial({ color: 0x8a40ff, emissive: 0x7a30ff, emissiveIntensity: 2.8 });
+  const staffMat = new THREE.MeshStandardMaterial({ color: 0x241812, roughness: 0.8, flatShading: true });
+  const mk = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    g.add(m);
+    return m;
+  };
+  // robe en cone evase (pas de jambes — le mage flotte)
+  const skirt = mk(new THREE.ConeGeometry(1.05, 2.6, 7), robeDark, 0, 1.3, 0);
+  skirt.rotation.y = 0.3;
+  // torse
+  mk(new THREE.BoxGeometry(1.25, 1.35, 0.85), robe, 0, 2.9, 0);
+  // epaules pointues
+  const epL = mk(new THREE.ConeGeometry(0.34, 0.8, 4), robeDark, -0.85, 3.6, 0);
+  epL.rotation.z = 0.35;
+  const epR = mk(new THREE.ConeGeometry(0.34, 0.8, 4), robeDark, 0.85, 3.6, 0);
+  epR.rotation.z = -0.35;
+  // capuche pointue + visage d'ombre
+  mk(new THREE.BoxGeometry(0.85, 0.8, 0.8), robe, 0, 4.05, 0);
+  const hood = mk(new THREE.ConeGeometry(0.62, 1.1, 5), robeDark, 0, 4.7, -0.05);
+  hood.rotation.x = -0.15;
+  mk(new THREE.BoxGeometry(0.55, 0.4, 0.1), robeDark, 0, 4.0, 0.42);
+  // yeux violets brillants dans l'ombre de la capuche
+  mk(new THREE.BoxGeometry(0.12, 0.09, 0.05), eyeMat, -0.16, 4.05, 0.46);
+  mk(new THREE.BoxGeometry(0.12, 0.09, 0.05), eyeMat, 0.16, 4.05, 0.46);
+  // liseret violet au bas de la robe
+  const band = mk(new THREE.TorusGeometry(0.98, 0.07, 4, 7), trim, 0, 0.35, 0);
+  band.rotation.x = Math.PI / 2;
+  // bras droit tenant le baton, bras gauche leve en incantation
+  mk(new THREE.BoxGeometry(0.35, 1.2, 0.35), robe, -0.95, 2.85, 0.1);
+  const armR = mk(new THREE.BoxGeometry(0.35, 1.2, 0.35), robe, 0.95, 3.0, 0.15);
+  armR.rotation.z = -0.3;
+  // baton noir + orbe violette
+  const staff = mk(new THREE.CylinderGeometry(0.06, 0.08, 3.2, 5), staffMat, 1.35, 2.6, 0.35);
+  staff.rotation.z = -0.12;
+  const orb = mk(new THREE.SphereGeometry(0.24, 6, 5), orbMat, 1.55, 4.25, 0.42);
+  const orbRing = mk(new THREE.TorusGeometry(0.34, 0.04, 4, 8), trim, 1.55, 4.25, 0.42);
+  orbRing.rotation.x = 0.6;
+  g.traverse((c) => {
+    c.castShadow = true;
+  });
+  return g;
+}
+
+/** Arc de chasse : limbs en bois, corde claire, tenu verticalement devant la caméra. */
+export function createBowViewModel(): THREE.Group {
+  const g = new THREE.Group();
+  const wood = new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.8, flatShading: true });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x3a2718, roughness: 0.9, flatShading: true });
+  const stringMat = new THREE.MeshBasicMaterial({ color: 0xd9d2bd });
+
+  // Limbs : demi-cercle vertical (ouverture vers la gauche, corde à gauche)
+  const limb = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.022, 4, 12, Math.PI), wood);
+  limb.rotation.z = -Math.PI / 2;
+  g.add(limb);
+  // Poignée (sur la partie ventrue, côté droit)
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.17, 6), dark);
+  grip.position.x = 0.3;
+  g.add(grip);
+  // Corde tendue entre les deux extrémités
+  const chord = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.68, 4), stringMat);
+  g.add(chord);
+  // Repose-flèche : petit ergot horizontal
+  const rest = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.02, 0.03), dark);
+  rest.position.set(0.12, 0, 0.02);
+  g.add(rest);
+
+  g.rotation.set(-0.15, 0.35, 0.12);
+  return g;
+}
+
+/** Flèche projetée par l'arc (hampe + pointe), orientée vers +Z. */
+export function createArrowMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const shaft = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.018, 0.018, 0.86, 5),
+    new THREE.MeshStandardMaterial({ color: 0x8a6a3f, roughness: 0.8, flatShading: true }),
+  );
+  shaft.rotation.x = Math.PI / 2;
+  g.add(shaft);
+  const tip = new THREE.Mesh(
+    new THREE.ConeGeometry(0.05, 0.14, 5),
+    new THREE.MeshStandardMaterial({ color: 0xcfd6dd, metalness: 0.6, roughness: 0.35, flatShading: true }),
+  );
+  tip.rotation.x = Math.PI / 2;
+  tip.position.z = 0.48;
+  g.add(tip);
+  const fletchMat = new THREE.MeshStandardMaterial({ color: 0xd9d2bd, roughness: 0.9, flatShading: true, side: THREE.DoubleSide });
+  for (const a of [0, Math.PI / 2]) {
+    const fin = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 0.16), fletchMat);
+    fin.position.z = -0.36;
+    fin.rotation.z = a;
+    g.add(fin);
+  }
+  return g;
+}
+
+export function createBoomerangViewModel(): THREE.Group {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: 0xc8a860, roughness: 0.7, flatShading: true });
+  const arc = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.035, 4, 10, Math.PI * 1.2), mat);
+  arc.rotation.z = Math.PI * 0.4;
+  g.add(arc);
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.045, 5, 4), mat);
+  knob.position.set(0, -0.1, 0);
+  g.add(knob);
+  g.rotation.x = -0.5;
+  return g;
+}

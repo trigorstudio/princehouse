@@ -12,6 +12,7 @@ function makeDefaultHud(): HudSnapshot {
   const progression = createInitialProgression();
   return {
     phase: 'title',
+    worldMode: 'niveau0',
     hp: combat.hp,
     maxHp: combat.maxHp,
     mana: combat.mana,
@@ -19,6 +20,13 @@ function makeDefaultHud(): HudSnapshot {
     hasMagicStaff: false,
     hasMace: false,
     hasChestKey: false,
+    hasPickaxe: false,
+    hasRayStaff: false,
+    hasBow: false,
+    phItems: null,
+    activeNoteId: null,
+    phFade: 0,
+    oxygen: null,
     rightWeapon: 'sword',
     isBlocking: false,
     isSprinting: false,
@@ -64,6 +72,7 @@ export default function App() {
       setHud(snap);
     });
     engineRef.current = engine;
+    (window as unknown as { __engine?: QueensDomainEngine }).__engine = engine;
 
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
@@ -76,12 +85,14 @@ export default function App() {
     };
   }, []);
 
-  // Enter / Space starts game while on title screen
+  // Enter / Space starts the Prince House adventure while on title screen
   useEffect(() => {
     const onTitleKey = (e: KeyboardEvent) => {
       if (hud.phase === 'title' && (e.key === 'Enter' || e.key === ' ')) {
         e.preventDefault();
-        engineRef.current?.startGame();
+        if (localStorage.getItem('ph_prototype_completed') === '1') {
+          engineRef.current?.startPrinceHouse();
+        }
       }
     };
     window.addEventListener('keydown', onTitleKey);
@@ -115,7 +126,8 @@ export default function App() {
           keyboardLayout={hudForChild.keyboardLayout}
           onChangeLayout={handleLayoutChange}
           onStart={() => engineRef.current?.startGame()}
-          onOpenEditor={() => engineRef.current?.startEditor()}
+          onStartPrinceHouse={() => engineRef.current?.startPrinceHouse()}
+          onOpenEditor={(mode) => engineRef.current?.startEditor(mode)}
         />
       )}
 
@@ -174,16 +186,26 @@ export default function App() {
             setAnnTick((t) => t + 1);
           }}
           onExitEditor={() => engineRef.current?.returnToTitle()}
+          onSwitchWorld={() => engineRef.current?.switchEditorWorld()}
         />
       )}
 
+      {hudForChild.phFade > 0 && (
+        <div
+          className="fixed inset-0 z-40 bg-black pointer-events-none"
+          style={{ opacity: hudForChild.phFade }}
+          data-testid="ph-fade-overlay"
+        />
+      )}
       <Overlays
         hud={hudForChild}
         onResume={() => engineRef.current?.resumeGame()}
         onRestart={() => engineRef.current?.startGame()}
         onRespawn={() => engineRef.current?.respawnFromDeath()}
         onReturnTitle={() => engineRef.current?.returnToTitle()}
+        onStartAdventure={() => engineRef.current?.startPrinceHouse()}
         onCloseNote={() => engineRef.current?.closeNote()}
+        onChoosePhEnding={(choice) => engineRef.current?.choosePhEnding(choice)}
         onChangeLayout={handleLayoutChange}
       />
     </main>

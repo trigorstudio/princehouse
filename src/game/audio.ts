@@ -9,15 +9,24 @@ export class SoundEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private explorationMusic: HTMLAudioElement | null = null;
   private explorationMusicWanted = false;
+  private bossMusic: HTMLAudioElement | null = null;
+  private bossMode = false;
+  private titleMusicActive = false;
   private musicRetryListenersArmed = false;
 
   public setMuted(m: boolean) {
     this.muted = m;
+    if (this.bossMusic) {
+      this.bossMusic.muted = m;
+      if (m) this.bossMusic.pause();
+      else if (this.bossMode || this.titleMusicActive) void this.bossMusic.play().catch(() => {});
+    }
     if (!this.explorationMusic) return;
     this.explorationMusic.muted = m;
     if (m) {
       this.explorationMusic.pause();
-    } else if (this.explorationMusicWanted) {
+    } else if (this.explorationMusicWanted && !this.bossMode && !this.titleMusicActive) {
+      // ne jamais superposer l'exploration au thème du boss (crackle/clipping)
       void this.explorationMusic.play().catch(() => this.armMusicAutoplayRetry());
     }
   }
@@ -138,6 +147,14 @@ export class SoundEngine {
   public playFireballCast() {
     this.playNoise(0.28, 700, 'bandpass', 0.22);
     this.playTone(480, 140, 0.28, 'sawtooth', 0.14);
+  }
+
+  /** Coup d'arc : corde qui claque + sifflement de flèche. */
+  public playBowShot() {
+    const pitch = 0.95 + Math.random() * 0.1;
+    this.playNoise(0.07, 2200 * pitch, 'bandpass', 0.2);
+    this.playTone(760 * pitch, 240 * pitch, 0.16, 'triangle', 0.1);
+    this.playNoise(0.22, 900, 'highpass', 0.08, 0.05);
   }
 
   public playExplosion() {
@@ -318,6 +335,7 @@ export class SoundEngine {
   public startExplorationMusic() {
     this.explorationMusicWanted = true;
     if (this.muted) return;
+    if (this.bossMode || this.titleMusicActive) return; // une seule musique à la fois
     const music = this.ensureExplorationMusic();
     if (!music) return;
     void music.play().catch(() => this.armMusicAutoplayRetry());
@@ -326,6 +344,54 @@ export class SoundEngine {
   public pauseExplorationMusic() {
     this.explorationMusicWanted = false;
     this.explorationMusic?.pause();
+  }
+
+  private ensureBossMusic(): HTMLAudioElement | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.bossMusic) {
+      this.bossMusic = new Audio('/assets/audio/boss_music.mp3');
+      this.bossMusic.loop = true;
+      this.bossMusic.preload = 'auto';
+      this.bossMusic.volume = 0.42;
+    }
+    this.bossMusic.muted = this.muted;
+    return this.bossMusic;
+  }
+
+  public setBossMode(on: boolean) {
+    if (on === this.bossMode) return;
+    this.bossMode = on;
+    if (on) {
+      this.explorationMusic?.pause();
+      const music = this.ensureBossMusic();
+      if (music && !this.muted) void music.play().catch(() => {});
+    } else {
+      if (!this.titleMusicActive) this.bossMusic?.pause();
+      if (this.explorationMusicWanted) this.startExplorationMusic();
+    }
+  }
+
+  /** Musique de l'écran titre : réutilise le thème du boss. */
+  public startTitleMusic() {
+    this.titleMusicActive = true;
+    const music = this.ensureBossMusic();
+    if (!music || this.muted) return;
+    void music.play().catch(() => {
+      // Autoplay bloqué avant interaction : réessayer au premier geste utilisateur
+      if (typeof document === 'undefined') return;
+      const retry = () => {
+        if (this.titleMusicActive && !this.muted && this.bossMusic) {
+          void this.bossMusic.play().catch(() => {});
+        }
+      };
+      document.addEventListener('pointerdown', retry, { once: true });
+      document.addEventListener('keydown', retry, { once: true });
+    });
+  }
+
+  public stopTitleMusic() {
+    this.titleMusicActive = false;
+    if (!this.bossMode) this.bossMusic?.pause();
   }
 
   public isExplorationMusicPlaying(): boolean {

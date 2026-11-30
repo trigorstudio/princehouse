@@ -33,7 +33,7 @@ export const HELL_ISLANDS: Array<{ id: string; x: number; z: number; rx: number;
   { id: 'hell_island_3', x: 0, z: 73.5, rx: 2.6, rz: 2.6, y: -220 },
   { id: 'hell_island_4', x: -6.5, z: 94, rx: 2.5, rz: 2.5, y: -220 },
   { id: 'hell_island_5', x: 6.0, z: 95, rx: 2.5, rz: 2.5, y: -220 },
-  { id: 'hell_shrine', x: 0, z: 103.5, rx: 3.8, rz: 3.4, y: -219.6 },
+  { id: 'hell_shrine', x: 0, z: 130, rx: 3.8, rz: 3.4, y: -219.6 },
 ];
 
 /**
@@ -653,6 +653,15 @@ export function buildWorldColliders(): AabbBox[] {
   boxes.push({ id: 'cave_floor_west', minX: -7, maxX: -2.9, minY: -2, maxY: 0, minZ: 84.1, maxZ: 89.9, solid: true });
   boxes.push({ id: 'cave_floor_east', minX: 2.9, maxX: 7, minY: -2, maxY: 0, minZ: 84.1, maxZ: 89.9, solid: true });
 
+  // Parois du puits de chute (tube visuel 'pit_shaft_inner' dans Blender) : de y=0 jusqu'à y=-215.
+  // Faces internes alignées exactement sur les bords du trou (±2.9 / 84.1 / 89.9) pour que le joueur
+  // ne puisse jamais traverser le tube en dérivant pendant la chute. La contrainte z sud (89.9)
+  // garantit aussi qu'on ne peut pas atterrir sur le linteau de la cloison A de l'enfer (z>=89.7).
+  boxes.push({ id: 'pit_shaft_wall_west', minX: -4.1, maxX: -2.9, minY: -215, maxY: 0, minZ: 82.9, maxZ: 91.1, solid: true });
+  boxes.push({ id: 'pit_shaft_wall_east', minX: 2.9, maxX: 4.1, minY: -215, maxY: 0, minZ: 82.9, maxZ: 91.1, solid: true });
+  boxes.push({ id: 'pit_shaft_wall_north', minX: -4.1, maxX: 4.1, minY: -215, maxY: 0, minZ: 82.9, maxZ: 84.1, solid: true });
+  boxes.push({ id: 'pit_shaft_wall_south', minX: -4.1, maxX: 4.1, minY: -215, maxY: 0, minZ: 89.9, maxZ: 91.1, solid: true });
+
   // Cave walls & ceiling
   boxes.push({ id: 'cave_wall_west', minX: -8.5, maxX: -6.8, minY: -2, maxY: 6, minZ: 76, maxZ: 94, solid: true });
   boxes.push({ id: 'cave_wall_east', minX: 6.8, maxX: 8.5, minY: -2, maxY: 6, minZ: 76, maxZ: 94, solid: true });
@@ -660,19 +669,22 @@ export function buildWorldColliders(): AabbBox[] {
   boxes.push({ id: 'cave_front_left', minX: -16, maxX: -4.2, minY: -2, maxY: 10, minZ: 75.5, maxZ: 77, solid: true });
   boxes.push({ id: 'cave_front_right', minX: 4.2, maxX: 16, minY: -2, maxY: 10, minZ: 75.5, maxZ: 77, solid: true });
 
-  // 11. HELL ARENA (y: -220, x: -24 to +24, z: +65 to +112)
-  // Lava sea floor at y = -220.45 (burn hazard!)
+  // 11. ENFER — synchronisé avec les visuels Blender (build_hell) :
+  // salle des limaces z66-88, tunnel z88-96 (porte de brume z96), arène du démon z96-126,
+  // sceau du démon z124, salle de la relique z126-134.
+  // Sol d'obsidienne plein partout (y top -220) — les flaques de lave sont des hazards localisés
+  // gérés par HELL_LAVA_POOLS, pas une mer de lave.
   boxes.push({
-    id: 'hell_lava_floor',
-    minX: -24,
-    maxX: 24,
-    minY: -224,
-    maxY: -220.45,
+    id: 'hell_floor',
+    minX: -23.5,
+    maxX: 23.5,
+    minY: -222,
+    maxY: -220,
     minZ: 65,
-    maxZ: 112,
+    maxZ: 135,
     solid: true,
   });
-  // Safe volcanic obsidian islands above the lava
+  // Îlots/reliefs legacy — coplanaires au sol (-220) sauf le sanctuaire de la relique surélevé
   for (const isl of HELL_ISLANDS) {
     boxes.push({
       id: isl.id,
@@ -685,13 +697,140 @@ export function buildWorldColliders(): AabbBox[] {
       solid: true,
     });
   }
-  // Hell boundary cliffs
-  boxes.push({ id: 'hell_wall_west', minX: -26, maxX: -23.5, minY: -222, maxY: -195, minZ: 64, maxZ: 113, solid: true });
-  boxes.push({ id: 'hell_wall_east', minX: 23.5, maxX: 26, minY: -222, maxY: -195, minZ: 64, maxZ: 113, solid: true });
+  // Falaises limites de l'enfer (z 64-136 comme les visuels)
+  boxes.push({ id: 'hell_wall_west', minX: -26, maxX: -23.5, minY: -222, maxY: -195, minZ: 64, maxZ: 136, solid: true });
+  boxes.push({ id: 'hell_wall_east', minX: 23.5, maxX: 26, minY: -222, maxY: -195, minZ: 64, maxZ: 136, solid: true });
   boxes.push({ id: 'hell_wall_north', minX: -26, maxX: 26, minY: -222, maxY: -195, minZ: 63, maxZ: 65.5, solid: true });
-  boxes.push({ id: 'hell_wall_south', minX: -26, maxX: 26, minY: -222, maxY: -195, minZ: 111.5, maxZ: 114, solid: true });
-  centerBox('hell_portal_pillar_west', -4.1, -216.7, 107.1, 0.9, 6.2, 0.9);
-  centerBox('hell_portal_pillar_east', 4.1, -216.7, 107.1, 0.9, 6.2, 0.9);
+  boxes.push({ id: 'hell_wall_south', minX: -26, maxX: 26, minY: -222, maxY: -195, minZ: 134, maxZ: 136.5, solid: true });
+  // Murs du tunnel (z 88-96) : la salle des limaces se rétrécit en couloir de 6m vers la porte de brume
+  boxes.push({ id: 'hell_div_a_west', minX: -24, maxX: -3, minY: -222, maxY: -195, minZ: 88, maxZ: 96, solid: true });
+  boxes.push({ id: 'hell_div_a_east', minX: 3, maxX: 24, minY: -222, maxY: -195, minZ: 88, maxZ: 96, solid: true });
+  // Cloison du sceau du démon (z 123.5-124.5) : arène | salle de la relique — passage scellé par le démon
+  boxes.push({ id: 'hell_div_b_west', minX: -24, maxX: -3, minY: -222, maxY: -195, minZ: 123.5, maxZ: 124.5, solid: true });
+  boxes.push({ id: 'hell_div_b_east', minX: 3, maxX: 24, minY: -222, maxY: -195, minZ: 123.5, maxZ: 124.5, solid: true });
+  boxes.push({ id: 'hell_div_b_lintel', minX: -3, maxX: 3, minY: -204, maxY: -195, minZ: 123.5, maxZ: 124.5, solid: true });
+  centerBox('hell_portal_pillar_west', -4.1, -216.7, 129.5, 0.9, 6.2, 0.9);
+  centerBox('hell_portal_pillar_east', 4.1, -216.7, 129.5, 0.9, 6.2, 0.9);
+  boxes.push({
+    id: 'hell_demon_gate',
+    minX: -3,
+    maxX: 3,
+    minY: -222,
+    maxY: -204,
+    minZ: 123.5,
+    maxZ: 124.5,
+    solid: true,
+    tag: 'demon_gate',
+  });
+
+  // Props proceduraux (worldBuilder) : braseros, autels, coffres, table, buches du feu de camp
+  centerBox('brazier_bridge_col', -2.5, 0.8, 0, 1.0, 1.6, 1.0);
+  centerBox('brazier_courtyard_col', -5.5, 0.8, -40, 1.0, 1.6, 1.0);
+  centerBox('mace_pedestal_col', -1.8, 0.9, -89.5, 1.3, 1.4, 1.3);
+  centerBox('upper_chest_prop_col', 0, 5.0, -77.4, 1.7, 1.3, 1.3);
+  centerBox('forest_chest_prop_col', -61, 4.1, 134.5, 1.7, 1.3, 1.3);
+  centerBox('table_note_col', -22, 0.5, -46, 1.5, 1.0, 1.1);
+  centerBox('campfire_logs_col', 47, 0.25, 92, 1.4, 0.5, 1.4);
+  centerBox('campfire_brazier_col', 44, 0.8, 92, 1.0, 1.6, 1.0);
+
+  // --- Colliders des decors proto : cristaux, monolithes, pics, rochers, cailloux ---
+  // Positions repliquees de build_blender_assets.py (hval = meme hash deterministe).
+  const hv = (x: number, y: number, seed: number): number => {
+    let n = (Math.trunc(x) * 374761393 + Math.trunc(y) * 668265263 + seed * 1442695041) >>> 0;
+    n = Math.imul(n ^ (n >>> 13), 1274126177) >>> 0;
+    return ((n ^ (n >>> 16)) & 0xffff) / 65535;
+  };
+  // Cristaux du sentier (mace path)
+  const pathCrystals: Array<[number, number]> = [[-5, -16], [-15, -23], [-31.8, -37], [-31.8, -58], [-30, -79], [-14, -91], [5, -18], [15, -23], [18, -31], [18, -35]];
+  pathCrystals.forEach(([x, z], i) => {
+    centerBox(`path_crystal${i}_col`, x, 0.8, z, 0.8, 1.6, 0.8);
+  });
+  // Monolithes du cercle de la massue
+  for (let i = 0; i < 6; i++) {
+    const a = (Math.PI * 2 * i) / 6;
+    centerBox(`mace_monolith_${i}_col`, -1.8 + Math.cos(a) * 4.1, 1.75, -89.5 + Math.sin(a) * 3.4, 0.85, 3.4, 0.85);
+  }
+  // Montagnes : pics du canyon, gros rochers, cristaux roses
+  for (const side of [-1, 1]) {
+    [25, 29, 34, 39, 44, 49].forEach((z, i) => {
+      const x = side * (8.3 + (i % 2) * 2.2);
+      const h = 8 + hv(side, z, 180) * 7;
+      const r = (4.8 + hv(z, side, 181) * 2.0) * 0.7;
+      centerBox(`canyon_peak_${side}_${z}_col`, x, h * 0.42, z, r * 2, h, r * 2);
+      const rx = side * (5.8 + hv(i, z, 182));
+      centerBox(`canyon_rock_${side}_${z}_col`, rx, 1.2, z + 1.5, 4.0, 3.2, 4.4);
+    });
+    for (const z of [28, 33, 41, 47]) {
+      centerBox(`mount_crystal_${side}_${z}_col`, side * 4.75, 0.9, z, 1.0, 1.9, 1.0);
+    }
+  }
+  for (const [x, z] of [[-5, 28], [5, 32], [-4.8, 43], [3.8, 45]]) {
+    centerBox(`hero_crystal_${x}_${z}_col`, x, 0.95, z, 1.2, 2.1, 1.2);
+  }
+  // Cailloux du sentier des montagnes
+  for (let i = 0; i < 16; i++) {
+    const x = -4 + hv(i, 0, 184) * 8;
+    const z = 25 + hv(i, 1, 185) * 23;
+    if (Math.abs(x) > 1.0 || z < 34) {
+      const s = 0.22 + hv(i, 2, 186) * 0.3;
+      centerBox(`mountain_pebble${i}_col`, x, 0.14, z, s * 2, 0.4, s * 2);
+    }
+  }
+  // Enfer : piliers de basalte lateraux + stalagmites de la salle des limaces + pics d'os
+  for (const side of [-1, 1]) {
+    for (let z = 67; z < 112; z += 5) {
+      const h = 13 + hv(side, z, 210) * 11;
+      centerBox(`hell_basalt_${side}_${z}_col`, side * 25.2, -220 + h * 0.48, z, 5.4, h, 5.4);
+    }
+  }
+  for (const z of [66, 111]) {
+    for (let x = -20; x <= 20; x += 5) {
+      const h = 11 + hv(x, z, 212) * 10;
+      centerBox(`hell_endspire_${x}_${z}_col`, x, -220 + h * 0.48, z, 4.2, h, 4.2);
+    }
+  }
+  [[-12, 72], [10, 70], [-8, 82], [14, 84], [-16, 78]].forEach(([sx, sz], i) => {
+    centerBox(`hell_slugspire${i}_col`, sx, -218.3, sz, 1.8, 4.0 + i * 0.4, 1.8);
+  });
+  for (let i = 0; i < 10; i++) {
+    const x = -18 + hv(i, 6, 218) * 36;
+    const z = 68 + hv(i, 7, 219) * 40;
+    centerBox(`hell_spike${i}_col`, x, -218, z, 0.8, 5, 0.8);
+  }
+  // Arbres de la foret expansion (85) — memes grilles + jitter que le script Blender
+  const treeSpecs = [
+    [-32.5, -20.0, 55.0, 69.0, 0.0, 4, 3, 4.2],
+    [-43.5, -22.0, 84.0, 92.0, 1.2, 6, 4, 5.0],
+    [-46.0, -26.0, 106.0, 120.0, 2.4, 6, 4, 5.6],
+    [-68.0, -54.0, 106.0, 134.0, 3.6, 5, 5, 6.0],
+  ];
+  let treeI = 0;
+  for (const [xmin, xmax, zmin, zmax, gy, nx, nz, baseH] of treeSpecs) {
+    for (let ix = 0; ix < nx; ix++) {
+      for (let iz = 0; iz < nz; iz++) {
+        const x = xmin + ((ix + 0.5) * (xmax - xmin)) / nx + Math.sin((ix + 1) * 12.3 + (iz + 1) * 4.7) * 0.65;
+        const z = zmin + ((iz + 0.5) * (zmax - zmin)) / nz + Math.cos((ix + 1) * 5.1 + (iz + 1) * 9.2) * 0.65;
+        const h = baseH + hv(ix, iz, 230) * 1.5;
+        centerBox(`forest_tree_${treeI}_col`, x, gy + h / 2, z, 0.65, h, 0.65);
+        treeI++;
+      }
+    }
+  }
+  // Rochers de la foret (22)
+  for (let i = 0; i < 22; i++) {
+    const floor = treeSpecs[i % treeSpecs.length];
+    const x = floor[0] + hv(i, 2, 234) * (floor[1] - floor[0]);
+    const z = floor[2] + hv(i, 3, 235) * (floor[3] - floor[2]);
+    const gy = floor[4];
+    const s = 0.35 + hv(i, 4, 236) * 0.45;
+    centerBox(`forest_rock${i}_col`, x, gy + 0.35, z, s * 2, 0.9, s * 2);
+  }
+
+  // Rochers du bord de falaise de la cote
+  for (let z = 54; z < 103; z += 7) {
+    const edgeX = z < 88 ? 52.2 : 56.2;
+    centerBox(`coast_edge_rock${z}_col`, edgeX - 0.6, 0.1, z, 1.5, 1.2, 1.4);
+  }
 
   return boxes;
 }
@@ -715,6 +854,14 @@ export function buildInteractables(): InteractableItem[] {
       label: '[E] Brasero du Château — Se reposer & Sauvegarder',
     },
     {
+      id: 'cp_campfire',
+      kind: 'checkpoint',
+      checkpointId: 'campfire',
+      position: { x: 44, y: 1.0, z: 92 },
+      radius: 1.6,
+      label: '[E] Brasero du Camp — Se reposer & Sauvegarder',
+    },
+    {
       id: 'drawbridge_lever',
       kind: 'lever',
       position: { x: 17.5, y: 2.2, z: -34.8 },
@@ -724,6 +871,7 @@ export function buildInteractables(): InteractableItem[] {
     {
       id: 'bedroom_note',
       kind: 'note',
+      noteId: 'castle_hint',
       position: { x: -22.0, y: 1.2, z: -46.0 },
       radius: 2.6,
       label: '[E] Lire la feuille sur la table',
@@ -738,9 +886,9 @@ export function buildInteractables(): InteractableItem[] {
     {
       id: 'hell_portal',
       kind: 'portal',
-      position: { x: 0, y: -218.5, z: 103.5 },
+      position: { x: 0, y: -218.5, z: 130 },
       radius: 2.8,
-      label: '[E] Toucher la Relique Infernale & Remonter',
+      label: "[E] Toucher la Relique de l’Éveil & Remonter",
     },
     {
       id: 'mace_shrine_pickup',
@@ -748,6 +896,13 @@ export function buildInteractables(): InteractableItem[] {
       position: { x: -1.8, y: 1.4, z: -89.5 },
       radius: 3.0,
       label: '[E] Prendre la Massue Lourde',
+    },
+    {
+      id: 'forest_boomerang_chest',
+      kind: 'boomerang_chest',
+      position: { x: -61, y: 4.3, z: 134.5 },
+      radius: 3.0,
+      label: '[E] Ouvrir le coffre de la forêt',
     },
   ];
 
@@ -844,6 +999,16 @@ export function buildEnemySpawns(): EnemySpawnSpec[] {
       maxHp: 220,
       damage: 24,
     },
+    // Hell treasure gatekeeper
+    {
+      id: 'demon_gatekeeper',
+      kind: 'demon',
+      name: 'Démon des Profondeurs',
+      position: { x: 0, y: -220, z: 110 },
+      patrolRadius: 7,
+      maxHp: 460,
+      damage: 30,
+    },
     // Swamp guardian
     {
       id: 'skel_swamp_1',
@@ -922,7 +1087,7 @@ export function buildEnemySpawns(): EnemySpawnSpec[] {
     {
       id: 'slug_hell_3',
       kind: 'fireslug',
-      position: { x: -6.5, y: -220, z: 94 },
+      position: { x: 0, y: -220, z: 73.5 },
       patrolRadius: 5.0,
       maxHp: 85,
       damage: 22,
@@ -930,7 +1095,7 @@ export function buildEnemySpawns(): EnemySpawnSpec[] {
     {
       id: 'slug_hell_4',
       kind: 'fireslug',
-      position: { x: 6.0, y: -220, z: 95 },
+      position: { x: -5.5, y: -220, z: 83 },
       patrolRadius: 5.0,
       maxHp: 85,
       damage: 22,

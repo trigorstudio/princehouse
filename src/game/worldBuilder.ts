@@ -30,6 +30,9 @@ export interface BuiltWorld {
   bossSealMesh: THREE.Mesh;
   bridgeBrazier: THREE.Group;
   courtyardBrazier: THREE.Group;
+  campfire?: THREE.Group;
+  campfireBrazier?: THREE.Group;
+  forestChest?: THREE.Group;
   macePedestal: THREE.Group;
   bookMeshes: Map<string, THREE.Mesh>;
   hellRelic: THREE.Group;
@@ -269,6 +272,45 @@ export function buildWorldCoreScene(scene: THREE.Scene, tex: Ps1Textures): Built
   chestGroup.position.set(0, 4.5, -77.4);
   scene.add(chestGroup);
   registerWorldObject(chestGroup, 'Coffre au Trésor', 'world_upper_chest', 'upper_chest_box');
+  const campfire = new THREE.Group();
+  const logMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x4a3220, roughness: 0.95, flatShading: true }));
+  for (let i = 0; i < 4; i++) {
+    const log = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.09, 0.11, 1.5, 5)), logMat);
+    const a = (i / 4) * Math.PI;
+    log.position.set(Math.cos(a) * 0.32, 0.22, Math.sin(a) * 0.32);
+    log.rotation.set(Math.cos(a) * 0.9, 0, Math.sin(a) * 0.9 + Math.PI / 2);
+    campfire.add(log);
+  }
+  const campfireFlame = new THREE.Group();
+  const flameCore = new THREE.Mesh(
+    trackGeo(new THREE.ConeGeometry(0.28, 0.85, 6)),
+    trackMat(new THREE.MeshBasicMaterial({ color: 0xff8830 })),
+  );
+  flameCore.position.y = 0.55;
+  campfireFlame.add(flameCore);
+  const campfireLight = new THREE.PointLight(0xff7733, 0, 9, 1.6);
+  campfireLight.position.y = 1.1;
+  campfire.add(campfireFlame, campfireLight);
+  campfireFlame.visible = false;
+  campfire.userData.flameGroup = campfireFlame;
+  campfire.userData.light = campfireLight;
+  campfire.position.set(47, 0.05, 92);
+  scene.add(campfire);
+  flameMeshes.push(campfireFlame);
+  registerWorldObject(campfire, 'Feu de Camp', 'world_campfire', 'campfire_col');
+
+  const campfireBrazier = createBrazierModel(tex, true);
+  campfireBrazier.position.set(44, 0, 92);
+  scene.add(campfireBrazier);
+  flameMeshes.push(campfireBrazier.userData.flameGroup);
+  registerWorldObject(campfireBrazier, 'Brasero du Camp', 'world_campfire_brazier', 'campfire_brazier_col');
+
+  const forestChest = createChestModel(tex);
+  forestChest.position.set(-61, 3.6, 134.5);
+  forestChest.rotation.y = Math.PI;
+  scene.add(forestChest);
+  registerWorldObject(forestChest, 'Coffre de la Foret', 'world_forest_chest', 'forest_chest_box');
+
 
   const bouldersGroup = createBoulderClusterModel(tex);
   bouldersGroup.position.set(0, 0, 38.5);
@@ -292,7 +334,7 @@ export function buildWorldCoreScene(scene: THREE.Scene, tex: Ps1Textures): Built
   scene.add(hellLight);
 
   const hellRelic = createHellRelicModel(tex);
-  hellRelic.position.set(0, -219.6, 103.5);
+  hellRelic.position.set(0, -219.6, 130);
   scene.add(hellRelic);
 
   const skyGeo = trackGeo(new THREE.BoxGeometry(240, 240, 240));
@@ -321,6 +363,9 @@ export function buildWorldCoreScene(scene: THREE.Scene, tex: Ps1Textures): Built
     bossSealMesh,
     bridgeBrazier,
     courtyardBrazier,
+    campfire,
+    campfireBrazier,
+    forestChest,
     macePedestal,
     bookMeshes,
     hellRelic,

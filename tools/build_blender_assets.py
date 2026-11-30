@@ -884,7 +884,7 @@ def build_wilds(coll, m):
         if abs(x) > 3.4 or z < 83 or z > 91:
             cone(coll, f'stalagmite{i}', 0.42, 0.04, 1.0 + hval(i, 4, 208), x, 0.45, z, m['mountain'], 5)
     add_rune_ring(coll, 0, 0.13, 87, 3.25, 14, m['ember'], 'pit_warning')
-    cyl(coll, 'pit_shaft_inner', 4.15, 214, 0, -108, 87, m['obsidian_ds'], 8, 5, 'NOTHING')
+    cyl(coll, 'pit_shaft_inner', 4.15, 215, 0, -107.5, 87, m['obsidian_ds'], 8, 5, 'NOTHING')
     for j, y in enumerate(range(-12, -205, -16)):
         bpy.ops.mesh.primitive_torus_add(major_segments=8, minor_segments=4, major_radius=3.85, minor_radius=0.15)
         ring = bpy.context.object
@@ -894,24 +894,52 @@ def build_wilds(coll, m):
 
 
 def build_hell(coll, m):
-    islands = [
-        ('hell_landing', 0, 87, 3.4, 3.4, -220), ('hell_island_1', -5.5, 81, 2.3, 2.3, -220),
-        ('hell_island_2', 5.5, 80, 2.3, 2.3, -220), ('hell_island_3', 0, 73.5, 2.6, 2.6, -220),
-        ('hell_island_4', -6.5, 94, 2.5, 2.5, -220), ('hell_island_5', 6.0, 95, 2.5, 2.5, -220),
-        ('hell_shrine', 0, 103.5, 3.8, 3.4, -219.6),
-    ]
-    for cid, x, z, rx, rz, y in islands:
-        cbox(coll, cid, x - rx, x + rx, y - 2, y, z - rz, z + rz, m['obsidian'])
-        box(coll, cid + '_topash', rx * 1.7, 0.09, rz * 1.7, x, y + 0.04, z, m['obsidian'], uv_repeat=2)
-        for i in range(4):
-            a = i * math.tau / 4 + x * 0.1
-            ico(coll, cid + f'_underspike{i}', x + math.cos(a) * rx * 0.55, y - 2.2, z + math.sin(a) * rz * 0.55, rx * 0.35, 2.0, rz * 0.35, m['obsidian'], a)
-        for i in range(3):
-            a = i * math.tau / 3 + z * 0.05
-            box(coll, cid + f'_lavacrack{i}', rx * 0.65, 0.035, 0.12, x + math.cos(a) * rx * 0.25, y + 0.09, z + math.sin(a) * rz * 0.25, m['ember'], rot_y=-math.degrees(a))
+    # Grandes dalles : salle limaces -> tunnel -> arene -> salle relique
+    cbox(coll, 'hell_floor_slugs', -22, 22, -222, -220, 66, 88, m['obsidian'])
+    cbox(coll, 'hell_floor_tunnel', -3.4, 3.4, -222, -220, 88, 96, m['obsidian'])
+    cbox(coll, 'hell_floor_arena', -22, 22, -222, -220, 96, 126, m['obsidian'])
+    cbox(coll, 'hell_floor_relic', -9, 9, -222, -220, 126, 134, m['obsidian'])
+    # Anneau d'atterrissage conserve
+    add_rune_ring(coll, 0, -219.88, 87, 3.25, 14, m['ember'], 'pit_landing_ring')
+    # Murs du tunnel (couloir 6m de large, z88-96)
+    cbox(coll, 'hell_tunnel_w', -26, -3, -222, -195, 88, 96, m['obsidian'])
+    cbox(coll, 'hell_tunnel_e', 3, 26, -222, -195, 88, 96, m['obsidian'])
+    # Porte brouillard au bout du tunnel : visuel traversable, aucun collider
+    fogmat = bpy.data.materials.new('MDK_FogGate')
+    fogmat.use_nodes = True
+    nt = fogmat.node_tree
+    bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
+    bsdf.inputs['Base Color'].default_value = (0.75, 0.78, 0.85, 1)
+    em = bsdf.inputs.get('Emission') or bsdf.inputs.get('Emission Color')
+    if em is not None:
+        em.default_value = (0.55, 0.6, 0.7, 1)
+    bsdf.inputs['Emission Strength'].default_value = 0.8
+    bsdf.inputs['Alpha'].default_value = 0.38
+    if hasattr(fogmat, 'surface_render_method'):
+        fogmat.surface_render_method = 'DITHERED'
+    elif hasattr(fogmat, 'blend_method'):
+        fogmat.blend_method = 'BLEND'
+    box(coll, 'hell_fog_gate', 6.0, 9.0, 0.12, 0, -215.0, 96, fogmat)
+    # Linteau de la fog gate
+    cbox(coll, 'hell_fog_lintel', -3, 3, -204, -195, 95.5, 96.5, m['obsidian'])
+    # Flaques de lave — salle des limaces + arene (miroir de HELL_LAVA_POOLS dans physics.ts)
+    lava_pools = [(-12, 74, 5, 4), (8, 76, 4, 5), (-2, 70, 4, 3), (14, 82, 4, 4), (-14, 84, 5, 4),
+                  (-17, 103, 5, 4), (16, 108, 6, 5), (-16, 119, 6, 4), (17, 122, 4, 4), (-18, 98, 3, 3)]
+    for i, (lx, lz, lw, ld) in enumerate(lava_pools):
+        box(coll, f'hell_lavapool{i}', lw, 0.07, ld, lx, -219.9, lz, m['lava'], uv_repeat=2)
+    # Quelques stalagmites dans la salle limaces
+    for i, (sx, sz) in enumerate([(-12, 72), (10, 70), (-8, 82), (14, 84), (-16, 78)]):
+        cone(coll, f'hell_slugspire{i}', 0.9, 0.15, 3.2 + i * 0.4, sx, -218.3, sz, m['obsidian'], 5)
+    # Sceau du demon au fond de l'arene (z124) puis salle relique
+    for cid, xmin, xmax in [('hell_div_b_w', -26, -3), ('hell_div_b_e', 3, 26)]:
+        cbox(coll, cid, xmin, xmax, -222, -195, 123.5, 124.5, m['obsidian'])
+    cbox(coll, 'hell_div_b_lintel', -3, 3, -204, -195, 123.5, 124.5, m['obsidian'])
+    box(coll, 'hell_demon_gate', 6.4, 18.5, 0.18, 0, -213, 124, m['ember'], uv_repeat=2, collider_id='hell_demon_gate')
+    # Autel de la relique recule en z130
+    cbox(coll, 'hell_shrine', -3.8, 3.8, -221.6, -219.6, 126.6, 133.4, m['obsidian'])
     wall_data = [
-        ('hell_wall_west', -26, -23.5, -222, -195, 64, 113), ('hell_wall_east', 23.5, 26, -222, -195, 64, 113),
-        ('hell_wall_north', -26, 26, -222, -195, 63, 65.5), ('hell_wall_south', -26, 26, -222, -195, 111.5, 114),
+        ('hell_wall_west', -26, -23.5, -222, -195, 64, 136), ('hell_wall_east', 23.5, 26, -222, -195, 64, 136),
+        ('hell_wall_north', -26, 26, -222, -195, 63, 65.5), ('hell_wall_south', -26, 26, -222, -195, 134, 136.5),
     ]
     for cid, xmin, xmax, ymin, ymax, zmin, zmax in wall_data:
         cbox(coll, cid, xmin, xmax, ymin, ymax, zmin, zmax, m['obsidian'])
@@ -926,13 +954,12 @@ def build_hell(coll, m):
             h = 11 + hval(x, z, 212) * 10
             cone(coll, f'hell_endspire_{x}_{z}', 2.3, 0.4, h, x, -220 + h * 0.48, z, m['obsidian'], 5, 3)
     for x in [-4.5, 4.5]:
-        cyl_between(coll, f'portal_pillar{x}', (x, -219.6, 106.8), (x * 0.75, -213.8, 107.4), 0.48, m['obsidian'], 6)
+        cyl_between(coll, f'portal_pillar{x}', (x, -219.6, 129.3), (x * 0.75, -213.8, 129.9), 0.48, m['obsidian'], 6)
     for i in range(7):
         a = math.pi * i / 6
         x = math.cos(a) * 3.4
         y = -214.0 + math.sin(a) * 2.6
-        box(coll, f'portal_arch{i}', 0.72, 0.72, 0.72, x, y, 107.3, m['obsidian'])
-    box(coll, 'portal_redveil', 4.5, 4.8, 0.12, 0, -216.2, 107.45, m['ember'], uv_repeat=2)
+        box(coll, f'portal_arch{i}', 0.72, 0.72, 0.72, x, y, 129.8, m['obsidian'])
     for i in range(14):
         x = -20 + hval(i, 1, 213) * 40
         z = 68 + hval(i, 2, 214) * 41
@@ -1033,8 +1060,17 @@ def build_expansion(coll, m):
         edge_x = 52.2 if z < 88 else 56.2
         ico(coll, f'coast_edge_rock{i}', edge_x - 0.6, -0.1, z, 0.8, 0.55, 0.7, m['mountain'], i * 0.3)
 
-    # Ocean plane far below. It is deliberately non-solid: falling through water kills by abyss damage.
-    box(coll, 'ocean_water_visual', 58, 0.12, 86, 88, -8.0, 77, m['water'], uv_repeat=6)
+    # Ocean geant dans TOUTES les directions (+-1600m), non-solide : la chute tue par les abysses.
+    # 4 panneaux laissant un trou rectangulaire exactement autour du puits de la grotte
+    # (x+-6, z80-94) : jamais d'eau visible au fond du trou.
+    # Ouest
+    box(coll, 'ocean_water_visual_w', 1594, 0.12, 3200, -803, -8.0, 0, m['water'], uv_repeat=48)
+    # Est
+    box(coll, 'ocean_water_visual_e', 1594, 0.12, 3200, 803, -8.0, 0, m['water'], uv_repeat=48)
+    # Bande nord (entre x-6 et x6, z < 80)
+    box(coll, 'ocean_water_visual_n', 12, 0.12, 1680, 0, -8.0, -760, m['water'], uv_repeat=48)
+    # Bande sud (entre x-6 et x6, z > 94)
+    box(coll, 'ocean_water_visual_s', 12, 0.12, 1506, 0, -8.0, 847, m['water'], uv_repeat=48)
     for i, z in enumerate(range(44, 112, 6)):
         box(coll, f'ocean_foam{i}', 4.0 + (i % 3), 0.05, 0.18, 60 + (i % 2) * 2.0, -7.88, z, m['bone'], rot_y=(i % 5) * 4)
 
@@ -1145,17 +1181,22 @@ def main():
                 img.pack()
             except Exception:
                 pass
-    editable_path = os.path.join(BLENDER_DIR, 'princehouse_world_editable.blend')
+    # Sécurité : normales tournées vers l'extérieur sur tout le décor (certains blocs sortaient inversés)
+    for ob in bpy.context.scene.objects:
+        if ob.type == 'MESH':
+            bpy.context.view_layer.objects.active = ob
+            bpy.ops.object.mode_set(mode='EDIT')
+            bpy.ops.mesh.select_all(action='SELECT')
+            bpy.ops.mesh.normals_make_consistent(inside=False)
+            bpy.ops.object.mode_set(mode='OBJECT')
+    editable_path = os.path.join(BLENDER_DIR, 'proto_world.blend')
     bpy.ops.wm.save_as_mainfile(filepath=editable_path)
     exported = []
     for coll, filename in collections:
         join_static(coll)
         exported.append(export_collection(coll, filename))
-    blend_path = os.path.join(BLENDER_DIR, 'princehouse_world_master.blend')
-    bpy.ops.wm.save_as_mainfile(filepath=blend_path)
     print('BLENDER_ASSETS_DONE')
-    print('editable_blend=' + editable_path)
-    print('blend=' + blend_path)
+    print('blend=' + editable_path)
     for path in exported:
         print('glb=' + path)
     for coll_name, _, _ in builders:

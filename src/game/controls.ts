@@ -59,17 +59,23 @@ export function computeMoveDirectionXZ(
 }
 
 /**
- * Cycles right-hand weapon on scroll wheel through unlocked weapons (Sword / Mace / Magic Staff).
+ * Cycles right-hand weapon on scroll wheel through unlocked weapons.
+ * Base order: Sword / Mace / Magic Staff / Boomerang / Pickaxe / Ray Staff — missing ones are skipped.
  */
 export function cycleRightWeapon(
   current: RightHandWeapon,
   hasMagicStaff: boolean,
   deltaY: number,
   hasMace = false,
+  extras?: { hasPickaxe?: boolean; hasRayStaff?: boolean; hasBoomerang?: boolean; hasBow?: boolean },
 ): RightHandWeapon {
   const unlocked: RightHandWeapon[] = ['sword'];
   if (hasMace) unlocked.push('mace');
   if (hasMagicStaff) unlocked.push('staff');
+  if (extras?.hasBoomerang) unlocked.push('boomerang');
+  if (extras?.hasBow) unlocked.push('bow');
+  if (extras?.hasPickaxe) unlocked.push('pickaxe');
+  if (extras?.hasRayStaff) unlocked.push('raystaff');
 
   if (unlocked.length <= 1 || deltaY === 0) {
     return unlocked.includes(current) ? current : 'sword';

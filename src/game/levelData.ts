@@ -11,6 +11,7 @@ import { CHECKPOINT_POSITIONS } from './rules';
 import type { EnemySpawnSpec } from './worldLayout';
 
 export const LEVEL_STORAGE_KEY = 'haunted_castle_custom_level_v1';
+export const PH_LEVEL_STORAGE_KEY = 'prince_house_custom_level_v1';
 
 export interface PlacedProp {
   id: string;
@@ -95,6 +96,15 @@ export const ENEMY_CATALOG: EnemyCatalogItem[] = [
     patrolRadius: 6.0,
     defaultName: "Gardien d'Obsidienne",
   },
+  {
+    kind: 'demon',
+    label: 'Démon',
+    aerial: false,
+    maxHp: 460,
+    damage: 30,
+    patrolRadius: 8.0,
+    defaultName: 'Démon des Profondeurs',
+  },
 ];
 
 export function getEnemyMeta(kind: EnemyKind): EnemyCatalogItem {
@@ -109,10 +119,11 @@ export function isAerialEnemy(kind: EnemyKind): boolean {
   return getEnemyMeta(kind).aerial;
 }
 
-export function createDefaultLevelData(): CustomLevelData {
+export function createDefaultLevelData(mode: 'niveau0' | 'prince' = 'niveau0'): CustomLevelData {
   return {
     version: 1,
-    playerSpawn: { ...CHECKPOINT_POSITIONS.bridge },
+    // prince : plaines devant la tour (coords monde +1000) ; niveau0 : pont du château
+    playerSpawn: mode === 'prince' ? { x: 1000, y: 0, z: -20 } : { ...CHECKPOINT_POSITIONS.bridge },
     startingWeapon: 'sword',
     removedDefaultEnemyIds: [],
     replacedDefaultEnemies: {},
@@ -267,27 +278,27 @@ export function parseLevelData(raw: string): CustomLevelData | null {
   }
 }
 
-export function loadSavedLevelData(): CustomLevelData {
+export function loadSavedLevelData(key: string = LEVEL_STORAGE_KEY, mode: 'niveau0' | 'prince' = 'niveau0'): CustomLevelData {
   try {
-    const raw = window.localStorage.getItem(LEVEL_STORAGE_KEY);
-    if (!raw) return createDefaultLevelData();
-    return parseLevelData(raw) ?? createDefaultLevelData();
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return createDefaultLevelData(mode);
+    return parseLevelData(raw) ?? createDefaultLevelData(mode);
   } catch {
-    return createDefaultLevelData();
+    return createDefaultLevelData(mode);
   }
 }
 
-export function saveLevelDataToStorage(data: CustomLevelData): void {
+export function saveLevelDataToStorage(data: CustomLevelData, key: string = LEVEL_STORAGE_KEY): void {
   try {
-    window.localStorage.setItem(LEVEL_STORAGE_KEY, serializeLevelData(data));
+    window.localStorage.setItem(key, serializeLevelData(data));
   } catch {
     // Ignore quota/private-mode storage errors
   }
 }
 
-export function clearSavedLevelData(): void {
+export function clearSavedLevelData(key: string = LEVEL_STORAGE_KEY): void {
   try {
-    window.localStorage.removeItem(LEVEL_STORAGE_KEY);
+    window.localStorage.removeItem(key);
   } catch {
     // Ignore storage errors
   }

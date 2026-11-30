@@ -8,9 +8,18 @@ import {
   hasArrowMovementKey,
 } from './controls';
 import {
+  AERIAL_HIT_BOUNCE_VELOCITY,
+  AERIAL_HIT_CHAIN_WINDOW,
+  ATTACK_STEP_DURATION,
+  DIVE_ATTACK_DAMAGE_MULTIPLIER,
+  DIVE_ATTACK_FALL_SPEED,
+  LUNGE_LANDING_DURATION,
   LUNGE_SPEED,
   SPRINT_SPEED,
   calculateIncomingDamage,
+  computeAttackStepVelocity,
+  computeDiveAttackDamage,
+  computeLungeLandingSlideVelocity,
   computeMeleeImpactImpulse,
   createInitialPlayerCombat,
   createInitialProgression,
@@ -71,6 +80,48 @@ test('Scroll wheel weapon switching cycles unlocked Sword, Mace, and Magic Staff
   assert.equal(cycleRightWeapon('sword', true, 100, true), 'mace');
   assert.equal(cycleRightWeapon('mace', true, 100, true), 'staff');
   assert.equal(cycleRightWeapon('staff', true, 100, true), 'sword');
+  assert.equal(cycleRightWeapon('staff', true, 100, true, { hasBoomerang: true }), 'boomerang');
+  assert.equal(cycleRightWeapon('boomerang', true, 100, true, { hasBoomerang: true }), 'sword');
+});
+
+test('Basic attack step pushes forward then fades out', () => {
+  const start = computeAttackStepVelocity(0, ATTACK_STEP_DURATION);
+  assert.ok(Math.abs(start.x) < 1e-6);
+  assert.ok(start.z < -4);
+
+  const middle = computeAttackStepVelocity(0, ATTACK_STEP_DURATION * 0.5);
+  assert.ok(middle.z < 0);
+  assert.ok(Math.abs(middle.z) < Math.abs(start.z));
+
+  const sidewaysFacing = computeAttackStepVelocity(Math.PI / 2, ATTACK_STEP_DURATION);
+  assert.ok(sidewaysFacing.x < -4);
+  assert.ok(Math.abs(sidewaysFacing.z) < 1e-6);
+
+  assert.deepEqual(computeAttackStepVelocity(0, 0), { x: 0, z: 0 });
+});
+
+test('Aerial hit bounce and dive attack damage rules', () => {
+  assert.ok(AERIAL_HIT_BOUNCE_VELOCITY > 4.5);
+  assert.ok(AERIAL_HIT_CHAIN_WINDOW >= 0.5);
+  assert.ok(DIVE_ATTACK_FALL_SPEED > SPRINT_SPEED);
+
+  assert.equal(computeDiveAttackDamage('sword'), 28 * DIVE_ATTACK_DAMAGE_MULTIPLIER);
+  assert.equal(computeDiveAttackDamage('mace'), 48 * DIVE_ATTACK_DAMAGE_MULTIPLIER);
+  assert.equal(computeDiveAttackDamage('pickaxe'), 18 * DIVE_ATTACK_DAMAGE_MULTIPLIER);
+});
+
+test('Lunge landing slide blends landing speed toward normal movement speed', () => {
+  const start = { x: 0, z: -LUNGE_SPEED };
+  const target = { x: 0, z: -6.6 };
+
+  const initial = computeLungeLandingSlideVelocity(start, target, LUNGE_LANDING_DURATION);
+  assert.ok(Math.abs(initial.z - start.z) < 1e-6);
+
+  const middle = computeLungeLandingSlideVelocity(start, target, LUNGE_LANDING_DURATION * 0.5);
+  assert.ok(Math.abs(middle.z - (start.z + target.z) / 2) < 1e-6);
+
+  const end = computeLungeLandingSlideVelocity(start, target, 0);
+  assert.ok(Math.abs(end.z - target.z) < 1e-6);
 });
 
 test('Mana regeneration, fireball consumption, frontal-only shield block, and sprint lunge rules', () => {
@@ -187,7 +238,9 @@ test('World physics: mountain boulders block until destroyed, cave pit triggers 
 
   // Hell island vs lava detection
   assert.equal(isStandingInHellLava({ x: 0, y: -220, z: 87 }, true), false);
-  assert.equal(isStandingInHellLava({ x: 2, y: -220.45, z: 87 }, true), true);
+  assert.equal(isStandingInHellLava({ x: -12, y: -220, z: 74 }, true), true);
+  assert.equal(isStandingInHellLava({ x: 0, y: -223, z: 87 }, true), true);
+  assert.equal(isStandingInHellLava({ x: -12, y: -220, z: 74 }, false), false);
 
   // Zone detection
   assert.equal(detectZone({ x: -22, y: 0, z: -46 }, false), 'bedroom');
@@ -501,4 +554,206 @@ test('Footstep surfaces match zones and procedural sound methods are safe withou
   assert.equal(sound.isExplorationMusicPlaying(), false);
   sound.pauseExplorationMusic();
   sound.dispose();
+});
+
+// ============================================================================
+// Prince House — monde, tags dynamiques, armes, rayons
+// ============================================================================
+
+test('Prince House: generic dynamic collider tags deactivate once progression flag set', async () => {
+  const { isBoxActive } = await import('./physics');
+  const rockBox = {
+    id: 'test_rock',
+    minX: 0, maxX: 2, minY: 0, maxY: 2, minZ: 0, maxZ: 2,
+    solid: true,
+    tag: 'ph_rockslide_south',
+  };
+  const prog = {
+    drawbridgeLowered: false,
+    bouldersDestroyed: false,
+    miniBossDefeated: false,
+    dynamicFlags: {} as Record<string, boolean>,
+  };
+  assert.equal(isBoxActive(rockBox, prog), true);
+  prog.dynamicFlags['ph_rockslide_south'] = true;
+  assert.equal(isBoxActive(rockBox, prog), false);
+
+  // Tag inversé '!' : actif seulement quand le flag est posé
+  const invBox = { ...rockBox, tag: '!ph_door_open' };
+  assert.equal(isBoxActive(invBox, { ...prog, dynamicFlags: {} }), false);
+  assert.equal(isBoxActive(invBox, { ...prog, dynamicFlags: { ph_door_open: true } }), true);
+});
+
+test('Prince House: bow joins the weapon wheel between boomerang and pickaxe', () => {
+  assert.equal(cycleRightWeapon('sword', false, 100, false, { hasBow: true }), 'bow');
+  assert.equal(cycleRightWeapon('bow', false, 100, false, { hasBow: true }), 'sword');
+  assert.equal(
+    cycleRightWeapon('bow', false, 100, false, { hasBow: true, hasPickaxe: true }),
+    'pickaxe',
+  );
+  assert.equal(
+    cycleRightWeapon('sword', false, 100, false, { hasBow: true, hasBoomerang: true }),
+    'boomerang',
+  );
+  assert.equal(cycleRightWeapon('sword', false, 100, false, {}), 'sword');
+});
+
+test('Prince House: weapon wheel cycles pickaxe and raystaff when unlocked', () => {
+  assert.equal(cycleRightWeapon('sword', false, 100, false, { hasPickaxe: true }), 'pickaxe');
+  assert.equal(cycleRightWeapon('pickaxe', false, 100, false, { hasPickaxe: true }), 'sword');
+  assert.equal(
+    cycleRightWeapon('sword', false, 100, false, { hasPickaxe: true, hasRayStaff: true }),
+    'pickaxe',
+  );
+  assert.equal(
+    cycleRightWeapon('pickaxe', false, 100, false, { hasPickaxe: true, hasRayStaff: true }),
+    'raystaff',
+  );
+  assert.equal(
+    cycleRightWeapon('raystaff', false, 100, false, { hasPickaxe: true, hasRayStaff: true }),
+    'sword',
+  );
+  const allWeapons = { hasPickaxe: true, hasRayStaff: true, hasBoomerang: true };
+  assert.equal(cycleRightWeapon('sword', true, 100, true, allWeapons), 'mace');
+  assert.equal(cycleRightWeapon('mace', true, 100, true, allWeapons), 'staff');
+  assert.equal(cycleRightWeapon('staff', true, 100, true, allWeapons), 'boomerang');
+  assert.equal(cycleRightWeapon('boomerang', true, 100, true, allWeapons), 'pickaxe');
+  assert.equal(cycleRightWeapon('pickaxe', true, 100, true, allWeapons), 'raystaff');
+  assert.equal(cycleRightWeapon('raystaff', true, 100, true, allWeapons), 'sword');
+  // Sans extras : comportement château inchangé
+  assert.equal(cycleRightWeapon('sword', false, 100), 'sword');
+});
+
+test('Prince House: world colliders — bedroom spawn grounded, plains walkable, rockslide blocks pass', async () => {
+  const { buildPhColliders, detectPhZone, buildPhDestructibles } = await import('./princehouse/phLayout');
+  const { PH_OFFSET_X } = await import('./princehouse/phTypes');
+  const colliders = buildPhColliders();
+
+  // Le sol existe sous le point d'apparition de la chambre (étage supérieur de la tour)
+  const prog = {
+    drawbridgeLowered: false,
+    bouldersDestroyed: false,
+    miniBossDefeated: false,
+    dynamicFlags: {} as Record<string, boolean>,
+  };
+  const res = resolvePlayerPhysics(
+    { x: PH_OFFSET_X + 0, y: 11.6, z: -34 },
+    { x: 0, y: 0, z: 0 },
+    0.1,
+    colliders,
+    prog,
+  );
+  assert.ok(res.pos.y > 10.8, `bedroom floor should hold the player (got y=${res.pos.y})`);
+
+  // Plaines : marche au niveau du sol
+  // Simulation par frames réalistes (le moteur cap dt à 0.05)
+  let plainsPos = { x: PH_OFFSET_X + 10, y: 0.3, z: 10 };
+  let plainsVel = { x: 0, y: -1, z: 0 };
+  let plains = { pos: plainsPos, vel: plainsVel, grounded: false };
+  for (let i = 0; i < 10; i++) {
+    plains = resolvePlayerPhysics(plains.pos, plains.vel, 0.05, colliders, prog);
+  }
+  assert.ok(Math.abs(plains.pos.y) < 0.2, `plains ground near y=0 (got ${plains.pos.y})`);
+
+  // L'éboulement bloque le col sud tant qu'il n'est pas détruit
+  const passRes = resolvePlayerPhysics(
+    { x: PH_OFFSET_X + 4, y: 0.1, z: 55 },
+    { x: 0, y: 0, z: 8 },
+    0.5,
+    colliders,
+    prog,
+  );
+  assert.ok(passRes.pos.z < 59, `rockslide should block the pass (got z=${passRes.pos.z})`);
+
+  // Une fois le flag posé, le passage est libre jusqu'au fond du col
+  prog.dynamicFlags['ph_rockslide_south'] = true;
+  const passRes2 = resolvePlayerPhysics(
+    { x: PH_OFFSET_X + 4, y: 0.1, z: 55 },
+    { x: 0, y: 0, z: 8 },
+    0.5,
+    colliders,
+    prog,
+  );
+  assert.ok(passRes2.pos.z > 58.5, `destroyed rockslide should open the pass (got z=${passRes2.pos.z})`);
+
+  // Zones détectées
+  assert.equal(detectPhZone({ x: PH_OFFSET_X + 0, y: 12, z: -34 }), 'ph_tower');
+  assert.equal(detectPhZone({ x: PH_OFFSET_X + 20, y: 0, z: 10 }), 'ph_plains');
+
+  // Destructible du col présent
+  const destr = buildPhDestructibles();
+  assert.ok(destr.some((d) => d.tag === 'ph_rockslide_south' && d.requiredTool === 'pickaxe'));
+});
+
+test('Prince House: lethal sanctum gas covers the mage staircase', async () => {
+  const { buildPhHazardVolumes } = await import('./princehouse/phLayout');
+  const { PH_OFFSET_X } = await import('./princehouse/phTypes');
+  const fog = buildPhHazardVolumes().find((v) => v.id === 'ph_gas_sanctum');
+  assert.ok(fog);
+  assert.equal(fog.type, 'gas');
+  assert.equal(fog.lethal, true);
+
+  const containsHead = (x: number, footY: number, z: number) => {
+    const headY = footY + 1.2;
+    return x >= fog.minX && x <= fog.maxX && headY >= fog.minY && headY <= fog.maxY && z >= fog.minZ && z <= fog.maxZ;
+  };
+  assert.ok(containsHead(PH_OFFSET_X, 4.2, -145));
+  assert.ok(containsHead(PH_OFFSET_X, 1.2, -150));
+  assert.ok(containsHead(PH_OFFSET_X, -10.8, -170));
+  assert.equal(containsHead(PH_OFFSET_X, 6, -141), false);
+  assert.equal(containsHead(PH_OFFSET_X, -12, -180), false);
+
+  const swampGas = buildPhHazardVolumes().find((v) => v.id === 'ph_gas_se');
+  assert.ok(swampGas);
+  assert.notEqual(swampGas.lethal, true);
+});
+
+test('Prince House: tower stairs ramp carries player from ground floor to mid floor', async () => {
+  const { buildPhColliders } = await import('./princehouse/phLayout');
+  const { PH_OFFSET_X } = await import('./princehouse/phTypes');
+  const colliders = buildPhColliders();
+  const prog = {
+    drawbridgeLowered: false,
+    bouldersDestroyed: false,
+    miniBossDefeated: false,
+    dynamicFlags: {} as Record<string, boolean>,
+  };
+
+  // Marche sur la rampe ouest (milieu de la montée) : le joueur reste sur la pente
+  const mid = resolvePlayerPhysics(
+    { x: PH_OFFSET_X - 4.3, y: 3.4, z: -33.8 },
+    { x: 0, y: 0, z: 0 },
+    0.1,
+    colliders,
+    prog,
+  );
+  assert.ok(mid.pos.y > 2.2 && mid.pos.y < 4.2, `ramp slope should hold player mid-way (got y=${mid.pos.y})`);
+
+  // En haut de la rampe, surface proche de l'étage y=6.0
+  const top = resolvePlayerPhysics(
+    { x: PH_OFFSET_X - 4.3, y: 6.3, z: -38.5 },
+    { x: 0, y: 0, z: 0 },
+    0.1,
+    colliders,
+    prog,
+  );
+  assert.ok(top.pos.y > 5.5, `ramp top should reach floor 2 (got y=${top.pos.y})`);
+});
+
+test('Ray casting: AABB slab test and sphere test hit and miss correctly', async () => {
+  const { rayIntersectAabb, rayIntersectSphere } = await import('./physics');
+  const box = {
+    id: 'b',
+    minX: -1, maxX: 1, minY: -1, maxY: 1, minZ: 9, maxZ: 11,
+    solid: true,
+  };
+  const hit = rayIntersectAabb({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }, box);
+  assert.ok(hit !== null && Math.abs(hit - 9) < 0.001);
+  const miss = rayIntersectAabb({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, box);
+  assert.equal(miss, null);
+
+  const sphereHit = rayIntersectSphere({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }, { x: 0.3, y: 0, z: 10 }, 1);
+  assert.ok(sphereHit !== null && sphereHit > 8.5 && sphereHit < 10);
+  const sphereMiss = rayIntersectSphere({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }, { x: 3, y: 0, z: 10 }, 1);
+  assert.equal(sphereMiss, null);
 });

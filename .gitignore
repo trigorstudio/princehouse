@@ -9,7 +9,7 @@ coverage/
 .env*
 
 # AI Studio / local agent artifacts
-.aistudio/
+.aistudio
 metadata.json
 .env.example
 bun.lock
@@ -27,3 +27,21 @@ game_*.png
 # Python caches
 __pycache__/
 *.py[cod]
+
+# Captures de debug à la racine
+/*.png
+
+# Artefacts Windows/shell
+/nul
+
+# JSON intermédiaire régénérable : npx tsx tools/export_ph_layout.ts
+/tools/ph_layout_export.json
+
+# Scripts one-shot de migration/debug Prince House
+/tools/_*.py
+/tools/patch_*.py
+/tools/probe*.ts
+/tools/check_col.ts
+/tools/test_bridge*.ts
+/tools/test_dbg.ts
+/tools/test_window.ts
