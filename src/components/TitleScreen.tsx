@@ -39,8 +39,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       typeof localStorage !== 'undefined' &&
       (localStorage.getItem('ph_save_v1') !== null || localStorage.getItem('proto_save_v1') !== null),
   );
-  const adminToolsVisible =
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('admin');
+  const adminToolsVisible = import.meta.env.DEV;
 
   const resetSave = () => {
     if (!window.confirm('Effacer toute la sauvegarde ? (aventure + déblocage prototype)')) return;
@@ -75,6 +74,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       hasDoubleJump: true,
       hasDivingSuit: true,
       hasRayStaff: true,
+      hasBow: true,
     };
     localStorage.setItem('ph_save_v1', JSON.stringify({ progression: phProgression }));
     localStorage.setItem('ph_prototype_completed', '1');

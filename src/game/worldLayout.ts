@@ -8,6 +8,10 @@ export interface EnemySpawnSpec {
   maxHp: number;
   damage: number;
   name?: string;
+  /** Elite visual variant (e.g. the black axe executioner). */
+  variant?: 'black_axe';
+  /** Per-enemy walk speed override (default 3.6 for duelists, 3.1 for bosses). */
+  moveSpeed?: number;
 }
 
 export interface BookSlotSpec {
@@ -922,6 +926,18 @@ export function buildInteractables(): InteractableItem[] {
 
 export function buildEnemySpawns(): EnemySpawnSpec[] {
   return [
+    // Elite gatekeeper standing in front of the mountain boulders
+    {
+      id: 'skel_black_axe_mountain',
+      kind: 'skeleton',
+      name: 'Squelette Noir',
+      variant: 'black_axe',
+      position: { x: 0, y: 0, z: 33 },
+      patrolRadius: 4.0,
+      maxHp: 300,
+      damage: 44,
+      moveSpeed: 5.1,
+    },
     // Bridge skeletons
     {
       id: 'skel_bridge_1',

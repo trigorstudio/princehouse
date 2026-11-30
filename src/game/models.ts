@@ -228,25 +228,36 @@ export function createShieldViewModel(tex: Ps1Textures): THREE.Group {
   return g;
 }
 
-export function createSkeletonModel(tex: Ps1Textures): THREE.Group {
+export interface SkeletonModelOptions {
+  /** Charbonised bone palette for the elite executioner variant. */
+  black?: boolean;
+  /** Held weapon in the right hand (default sword). */
+  weapon?: 'sword' | 'axe';
+}
+
+export function createSkeletonModel(tex: Ps1Textures, options: SkeletonModelOptions = {}): THREE.Group {
+  const isBlack = options.black === true;
+  const weapon = options.weapon ?? 'sword';
   const g = new THREE.Group();
   const boneMat = new THREE.MeshStandardMaterial({
     map: tex.bone,
-    color: 0xffffff,
-    roughness: 0.78,
-    metalness: 0.05,
+    color: isBlack ? 0x1b171c : 0xffffff,
+    emissive: isBlack ? 0x1a0608 : 0x000000,
+    emissiveIntensity: isBlack ? 0.55 : 1,
+    roughness: isBlack ? 0.62 : 0.78,
+    metalness: isBlack ? 0.25 : 0.05,
     flatShading: true,
   });
   const darkMat = new THREE.MeshStandardMaterial({
     color: 0x160e10,
-    emissive: 0xaa2020,
-    emissiveIntensity: 0.9,
+    emissive: isBlack ? 0xff2a12 : 0xaa2020,
+    emissiveIntensity: isBlack ? 1.8 : 0.9,
     roughness: 0.5,
   });
   const bladeMat = new THREE.MeshStandardMaterial({
-    color: 0x9aa3ad,
-    roughness: 0.32,
-    metalness: 0.85,
+    color: isBlack ? 0x2a2c33 : 0x9aa3ad,
+    roughness: 0.38,
+    metalness: 0.9,
     flatShading: true,
   });
 
@@ -288,16 +299,61 @@ export function createSkeletonModel(tex: Ps1Textures): THREE.Group {
   leftArm.position.set(-0.36, 1.16, 0.08);
   bodyRoot.add(leftArm);
 
-  // Right Sword Arm (pivoted at shoulder for swing telegraph!)
+  // Right Weapon Arm (pivoted at shoulder for swing telegraph!)
   const swordPivot = new THREE.Group();
   swordPivot.position.set(0.36, 1.38, 0);
   const armMesh = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.52, 0.13), boneMat);
   armMesh.position.y = -0.22;
   swordPivot.add(armMesh);
-  const swordBlade = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.72, 0.03), bladeMat);
-  swordBlade.position.set(0, -0.46, 0.32);
-  swordBlade.rotation.x = Math.PI / 2;
-  swordPivot.add(swordBlade);
+
+  if (weapon === 'axe') {
+    // Heavy war axe, canted outward so the blade reads clearly from the front.
+    const axeSteel = new THREE.MeshStandardMaterial({
+      color: isBlack ? 0xa9b1bf : 0xb4bcc6,
+      emissive: isBlack ? 0x2b2f36 : 0x000000,
+      emissiveIntensity: isBlack ? 1 : 1,
+      roughness: 0.5,
+      metalness: 0.45,
+      flatShading: true,
+    });
+    const axeEdge = new THREE.MeshStandardMaterial({
+      color: isBlack ? 0xff6b34 : 0xe9eef5,
+      emissive: isBlack ? 0xc0290a : 0x000000,
+      emissiveIntensity: isBlack ? 1.5 : 1,
+      roughness: 0.3,
+      metalness: 0.5,
+      flatShading: true,
+    });
+    const shaftMat = isBlack
+      ? new THREE.MeshStandardMaterial({ color: 0x2a2427, roughness: 0.7, metalness: 0.35, flatShading: true })
+      : new THREE.MeshStandardMaterial({ color: 0x4a3524, roughness: 0.85, metalness: 0.1, flatShading: true });
+
+    const axeGroup = new THREE.Group();
+    axeGroup.rotation.set(-0.55, 0.45, 0.12);
+    swordPivot.add(axeGroup);
+
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 1.05), shaftMat);
+    shaft.position.set(0, -0.44, 0.26);
+    axeGroup.add(shaft);
+    // Broad flat blade so the axe silhouette reads at PS1 resolution.
+    const collar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.18), axeSteel);
+    collar.position.set(0, -0.44, 0.62);
+    axeGroup.add(collar);
+    const axeHead = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.08), axeSteel);
+    axeHead.position.set(0, -0.5, 0.68);
+    axeGroup.add(axeHead);
+    const axeEdgeMesh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.1, 0.1), axeEdge);
+    axeEdgeMesh.position.set(0, -0.66, 0.7);
+    axeGroup.add(axeEdgeMesh);
+    const axeSpike = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.22), axeSteel);
+    axeSpike.position.set(0, -0.28, 0.66);
+    axeGroup.add(axeSpike);
+  } else {
+    const swordBlade = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.72, 0.03), bladeMat);
+    swordBlade.position.set(0, -0.46, 0.32);
+    swordBlade.rotation.x = Math.PI / 2;
+    swordPivot.add(swordBlade);
+  }
   bodyRoot.add(swordPivot);
 
   g.userData = {

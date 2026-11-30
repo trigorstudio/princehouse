@@ -24,6 +24,7 @@ import {
 } from './models';
 import { buildWorldCoreScene, type BuiltWorld } from './worldBuilder';
 import { disposeBlenderEnvironment, loadBlenderEnvironment } from './blenderWorld';
+import { createWeaponObject, ensureWeaponKit, swapRigMesh, type WeaponKitName } from './weaponKit';
 import { buildEnemySpawns, buildInteractables, type EnemySpawnSpec } from './worldLayout';
 import { buildPhDataOnly, disposePhWorld, type BuiltPhWorld } from './princehouse/phBuilder';
 import { loadPhGlbWorld } from './princehouse/phBlenderWorld';
@@ -273,10 +274,10 @@ export class QueensDomainEngine {
   private pickaxeRig: THREE.Group;
   private raystaffRig: THREE.Group;
   private boomerangRig!: THREE.Group;
-  private boomerang!: { active: boolean; returning: boolean; mesh: THREE.Mesh; pos: THREE.Vector3; vel: THREE.Vector3; traveled: number; hitIds: Set<number> };
+  private boomerang!: { active: boolean; returning: boolean; mesh: THREE.Object3D; pos: THREE.Vector3; vel: THREE.Vector3; traveled: number; hitIds: Set<number> };
   private bowRig!: THREE.Group;
   /** Flèches de l'arc (pool de projectiles). */
-  private arrows: Array<{ mesh: THREE.Group; pos: THREE.Vector3; vel: THREE.Vector3; traveled: number; stuck: number }> = [];
+  private arrows: Array<{ mesh: THREE.Object3D; pos: THREE.Vector3; vel: THREE.Vector3; traveled: number; stuck: number }> = [];
   /** Portée des flèches : 2× les 14 m parcourus par le boomerang. */
   private static readonly BOW_RANGE = 28;
   /** Coffre du chasseur (arc) dans les plaines : couvercle animé. */
@@ -476,15 +477,19 @@ export class QueensDomainEngine {
     this.bowRig.position.set(0.36, -0.4, -0.68);
     this.bowRig.scale.setScalar(0.82);
     this.shieldRig.position.set(-0.42, -0.34, -0.54);
+    this.shieldRig.scale.setScalar(1.18);
     this.viewModelRoot.add(this.swordRig, this.maceRig, this.staffRig, this.pickaxeRig, this.raystaffRig, this.boomerangRig, this.bowRig, this.shieldRig);
-    const boomerangMesh = new THREE.Mesh(
-      new THREE.TorusGeometry(0.22, 0.05, 4, 10, Math.PI * 1.2),
-      new THREE.MeshStandardMaterial({ color: 0xc8a860, emissive: 0x201005, roughness: 0.6, flatShading: true }),
-    );
+    // Projectile boomerang : conteneur remplacé par le mesh Blender dès que le kit est prêt.
+    const boomerangMesh = new THREE.Group();
     boomerangMesh.visible = false;
     this.scene.add(boomerangMesh);
     this.boomerang = { active: false, returning: false, mesh: boomerangMesh, pos: new THREE.Vector3(), vel: new THREE.Vector3(), traveled: 0, hitIds: new Set() };
     this.camera.add(this.viewModelRoot);
+
+    // Armes & bouclier authored dans Blender : remplacent les viewmodels procéduraux.
+    void ensureWeaponKit().then((ok) => {
+      if (ok) this.applyWeaponKit();
+    });
 
     // Ray beam visual (thin stretched box, flashed on hitscan shots)
     const beamMat = new THREE.MeshBasicMaterial({
@@ -724,8 +729,16 @@ export class QueensDomainEngine {
         continue;
       }
       let group: THREE.Group;
-      if (spec.kind === 'skeleton') group = createSkeletonModel(this.textures);
-      else if (spec.kind === 'crow') group = createCrowModel();
+      if (spec.kind === 'skeleton') {
+        if (spec.variant === 'black_axe') {
+          group = createSkeletonModel(this.textures, { black: true, weapon: 'axe' });
+          // Per-frame scaling reads bossScale, so the elite keeps its bulk.
+          group.userData.bossScale = 1.12;
+          group.scale.setScalar(1.12);
+        } else {
+          group = createSkeletonModel(this.textures);
+        }
+      } else if (spec.kind === 'crow') group = createCrowModel();
       else if (spec.kind === 'bat') group = createBatModel();
       else if (spec.kind === 'miniboss') group = createMiniBossModel(this.textures);
       else if (spec.kind === 'demon') group = spec.id === 'ph_demon_xl' ? createBlackmageModel(this.textures) : createDemonModel(this.textures);
@@ -1439,6 +1452,46 @@ export class QueensDomainEngine {
       this.pushHudSnapshot();
     }
   };
+
+  /**
+   * Remplace les viewmodels procéduraux par les meshes authored dans Blender
+   * (public/assets/weapons/weapons.glb). Les rigs gardent leurs animations :
+   * seule leur descendance change.
+   */
+  private applyWeaponKit() {
+    const rigs: Array<[THREE.Group, WeaponKitName]> = [
+      [this.swordRig, 'sword'],
+      [this.maceRig, 'mace'],
+      [this.staffRig, 'staff'],
+      [this.pickaxeRig, 'pickaxe'],
+      [this.raystaffRig, 'raystaff'],
+      [this.bowRig, 'bow'],
+      [this.shieldRig, 'shield'],
+      [this.boomerangRig, 'boomerang'],
+    ];
+    for (const [rig, name] of rigs) {
+      swapRigMesh(rig, name);
+    }
+
+    // Le modèle de l'arc est plus fin que l'ancien torus : on rééquilibre l'échelle.
+    this.bowRig.scale.setScalar(1.0);
+    // Boomerang projeté (mesh volant indépendant du rig de vue).
+    const flyingBoomerang = createWeaponObject('boomerang');
+    if (flyingBoomerang) {
+      this.boomerang.mesh.clear();
+      this.boomerang.mesh.add(flyingBoomerang);
+    }
+
+    // La masse exposée sur son piédestal (Niveau 0) reçoit le même mesh.
+    const pedestalMace = this.world.macePedestal.userData.maceObj as THREE.Group | undefined;
+    if (pedestalMace) {
+      const pedestalModel = createWeaponObject('mace');
+      if (pedestalModel) {
+        pedestalMace.clear();
+        pedestalMace.add(pedestalModel);
+      }
+    }
+  }
 
   private syncWeaponVisibility() {
     this.swordRig.visible = this.combat.rightWeapon === 'sword';
@@ -2844,14 +2897,21 @@ export class QueensDomainEngine {
     if (!arrow) {
       if (this.arrows.length >= 8) arrow = this.arrows[0];
       else {
-        const mesh = createArrowMesh();
+        const mesh = createWeaponObject('arrow') ?? createArrowMesh();
         this.scene.add(mesh);
         arrow = { mesh, pos: new THREE.Vector3(), vel: new THREE.Vector3(), traveled: 0, stuck: 0 };
         this.arrows.push(arrow);
       }
     }
-    arrow.pos.copy(this.camera.position).addScaledVector(dir, 0.6);
-    arrow.vel.copy(dir).multiplyScalar(42);
+    const bowCenter = this.weaponTipWorld(this.bowRig, _v2);
+    arrow.pos.copy(bowCenter);
+    // La flèche part du centre de l'arc mais converge vers le point visé (~25 m).
+    arrow.vel
+      .copy(this.camera.position)
+      .addScaledVector(dir, 25)
+      .sub(bowCenter)
+      .normalize()
+      .multiplyScalar(42);
     arrow.traveled = 0;
     arrow.stuck = 0;
     arrow.mesh.position.copy(arrow.pos);
@@ -3073,13 +3133,14 @@ export class QueensDomainEngine {
       this.damageDestructible(hitIce.id, 1, 'raystaff');
     }
 
-    // Visuel du rayon : boîte étirée de la caméra vers l'impact
+    // Visuel du rayon : boîte étirée du bout du bâton vers l'impact
     if (this.rayBeamMesh) {
       const beam = this.rayBeamMesh;
       beam.visible = true;
-      const len = Math.max(0.5, hitDist - 0.6);
+      const tip = this.weaponTipWorld(this.raystaffRig, _v2);
+      const len = Math.max(0.3, tip.distanceTo(impact));
       beam.scale.set(1, 1, len);
-      beam.position.copy(origin).addScaledVector(dir, 0.6 + len / 2);
+      beam.position.copy(tip).add(impact).multiplyScalar(0.5);
       beam.lookAt(impact);
       this.rayBeamTimer = 0.12;
     }
@@ -3198,13 +3259,26 @@ export class QueensDomainEngine {
     this.emitParticles(this.playerPos.x, this.playerPos.y + 0.15, this.playerPos.z, 8, 0xbfd8ff, 3.2, 0.3);
   }
 
+  /** Position monde du bout de l'arme FPS (orb du bâton, ou centre du rig en repli). */
+  private weaponTipWorld(rig: THREE.Object3D, out: THREE.Vector3): THREE.Vector3 {
+    const orb = rig.userData.orb as THREE.Object3D | undefined;
+    return (orb ?? rig).getWorldPosition(out);
+  }
+
   private spawnFireball() {
     const slot = this.fireballs.find((f) => !f.active);
     if (!slot) return;
 
     _v1.set(0, 0, -1).applyEuler(this.camera.rotation).normalize();
-    slot.pos.copy(this.camera.position).addScaledVector(_v1, 0.7);
-    slot.vel.copy(_v1).multiplyScalar(22);
+    const tip = this.weaponTipWorld(this.staffRig, _v2);
+    slot.pos.copy(tip);
+    // Le projectile part du bout du bâton mais converge vers le point visé (~25 m).
+    slot.vel
+      .copy(this.camera.position)
+      .addScaledVector(_v1, 25)
+      .sub(tip)
+      .normalize()
+      .multiplyScalar(22);
     slot.life = 3.0;
     slot.active = true;
     slot.mesh.position.copy(slot.pos);
@@ -3366,7 +3440,12 @@ export class QueensDomainEngine {
     // Knockback
     _v1.set(enemy.pos.x - sourcePos.x, 0, enemy.pos.z - sourcePos.z);
     if (_v1.lengthSq() > 0.001) {
-      const force = enemy.spec.kind === 'miniboss' || enemy.spec.kind === 'demon' ? knockbackForce * 0.3 : knockbackForce;
+      const force =
+        enemy.spec.kind === 'miniboss' || enemy.spec.kind === 'demon'
+          ? knockbackForce * 0.3
+          : enemy.spec.variant === 'black_axe'
+          ? knockbackForce * 0.6
+          : knockbackForce;
       _v1.normalize().multiplyScalar(force);
       enemy.vel.x = _v1.x;
       enemy.vel.z = _v1.z;
@@ -4630,9 +4709,10 @@ export class QueensDomainEngine {
         }
       } else {
         // POLICY: Chaser Duelist (Skeleton) & Boss Sentinel (Mini-Boss)
-        const moveSpeed = isBoss ? 3.1 : 3.6;
-        const attackRange = isBoss ? 2.9 : 2.1;
-        const windupDur = isBoss ? 0.62 : 0.42;
+        const isEliteAxe = enemy.spec.variant === 'black_axe';
+        const moveSpeed = enemy.spec.moveSpeed ?? (isBoss ? 3.1 : 3.6);
+        const attackRange = isBoss ? 2.9 : isEliteAxe ? 2.35 : 2.1;
+        const windupDur = isBoss ? 0.62 : isEliteAxe ? 0.3 : 0.42;
 
         // Keep grounded at spawn height level
         enemy.pos.y = enemy.spec.position.y;
@@ -4770,8 +4850,8 @@ export class QueensDomainEngine {
           );
           if (enemy.stateTimer <= 0) {
             enemy.state = 'recover';
-            enemy.stateTimer = isBoss ? 0.85 : 0.65;
-            enemy.cooldown = isBoss ? 1.15 : 1.0;
+            enemy.stateTimer = isBoss ? 0.85 : isEliteAxe ? 0.5 : 0.65;
+            enemy.cooldown = isBoss ? 1.15 : isEliteAxe ? 0.8 : 1.0;
           }
         } else if (enemy.state === 'recover') {
           enemy.stateTimer -= dt;
@@ -4975,11 +5055,11 @@ export class QueensDomainEngine {
       dt,
     );
     this.shieldRig.position.set(
-      THREE.MathUtils.lerp(-0.44, -0.27, this.shieldRaiseAlpha) + bobX,
-      THREE.MathUtils.lerp(-0.36, -0.21, this.shieldRaiseAlpha) - bobY,
-      THREE.MathUtils.lerp(-0.54, -0.46, this.shieldRaiseAlpha),
+      THREE.MathUtils.lerp(-0.36, -0.24, this.shieldRaiseAlpha) + bobX,
+      THREE.MathUtils.lerp(-0.38, -0.16, this.shieldRaiseAlpha) - bobY,
+      THREE.MathUtils.lerp(-0.66, -0.58, this.shieldRaiseAlpha),
     );
-    this.shieldRig.rotation.set(0, THREE.MathUtils.lerp(0.25, 0.08, this.shieldRaiseAlpha), 0);
+    this.shieldRig.rotation.set(0, THREE.MathUtils.lerp(0.16, 0.05, this.shieldRaiseAlpha), 0);
 
     if (this.rightSwingCooldown > 0) this.rightSwingCooldown = Math.max(0, this.rightSwingCooldown - dt);
     if (this.rightSwingTimer > 0) {
@@ -4987,7 +5067,7 @@ export class QueensDomainEngine {
       const t = 1 - this.rightSwingTimer / Math.max(0.01, this.rightSwingDuration);
       if (this.combat.rightWeapon === 'sword' || this.combat.rightWeapon === 'pickaxe') {
         const meleeRig = this.combat.rightWeapon === 'pickaxe' ? this.pickaxeRig : this.swordRig;
-        const hitThreshold = this.lungeAnimActive ? 0.22 : 0.35;
+        const hitThreshold = this.lungeAnimActive ? 0.22 : 0.45;
         if (t > hitThreshold && !this.swordHitDelivered) {
           this.swordHitDelivered = true;
           this.deliverSwordHit();
@@ -5007,9 +5087,14 @@ export class QueensDomainEngine {
             0.16 - thrust * 0.12,
           );
         } else {
-          const slash = Math.sin(t * Math.PI);
-          meleeRig.position.set(0.42 - slash * 0.38, -0.38 + slash * 0.1, -0.58 - slash * 0.14);
-          meleeRig.rotation.set(-slash * 1.15, slash * 0.65, slash * 0.9);
+          // Léger recul pendant les 30 premiers % (comme la masse), puis frappe vers le centre.
+          const wind = t < 0.3 ? -Math.sin((t / 0.3) * Math.PI * 0.5) * 0.4 : Math.sin(((t - 0.3) / 0.7) * Math.PI);
+          meleeRig.position.set(
+            0.42 - Math.max(0, wind) * 0.2,
+            -0.38 + (t < 0.3 ? -wind * 0.28 : Math.max(0, wind) * 0.08),
+            -0.58 - Math.max(0, wind) * 0.18 + Math.max(0, -wind) * 0.08,
+          );
+          meleeRig.rotation.set(-wind * 1.1, Math.max(0, wind) * 0.45, Math.max(0, wind) * 0.55 - Math.max(0, -wind) * 0.3);
         }
       } else if (this.combat.rightWeapon === 'mace') {
         const hitThreshold = this.lungeAnimActive ? 0.26 : 0.42;
@@ -5050,8 +5135,8 @@ export class QueensDomainEngine {
       this.lungeAnimActive = false;
       const sprintTilt = this.combat.isSprinting ? 0.34 : 0;
       const sprintBack = this.combat.isSprinting ? 0.07 : 0;
-      this.swordRig.position.set(0.43 + bobX, -0.42 - bobY - sprintBack * 0.5, -0.58 + sprintBack);
-      this.swordRig.rotation.set(-0.28 - sprintTilt, -0.18, 0.16 + sprintTilt * 0.4);
+      this.swordRig.position.set(0.44 + bobX, -0.46 - bobY - sprintBack * 0.5, -0.64 + sprintBack);
+      this.swordRig.rotation.set(-0.3 - sprintTilt, 0.14, -0.16 - sprintTilt * 0.4);
       this.maceRig.position.set(0.41 + bobX, -0.4 - bobY - sprintBack * 0.5, -0.58 + sprintBack);
       this.maceRig.rotation.set(-0.22 - sprintTilt, -0.14, 0.12 + sprintTilt * 0.3);
       this.staffRig.position.set(0.42 + bobX, -0.44 - bobY - sprintBack * 0.5, -0.62 + sprintBack);
@@ -5070,11 +5155,13 @@ export class QueensDomainEngine {
           ? this.maceRig
           : this.swordRig;
       if (this.diveAttackActive) {
-        diveRig.position.set(0.38, -0.28, -0.68);
+        // Plongée : arme relevée et centrée, lame entière visible pointée vers le sol.
+        diveRig.position.set(0.22, 0.03, -0.44);
+        diveRig.rotation.set(-2.35, 0.14, 0.1);
       } else {
-        diveRig.position.set(0.38, -0.34, -0.72);
+        diveRig.position.set(0.24, -0.02, -0.46);
+        diveRig.rotation.set(-2.55, 0.1, 0.08);
       }
-      diveRig.rotation.set(-2.7, 0.08, 0.08);
     }
 
     if (this.staffRig.userData.orb) {

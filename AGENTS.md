@@ -19,8 +19,17 @@
 - Les objets structurels GLB portent `collider_id`; les détails fusionnés portent `merged_static_detail`.
 - Préserver les contrats dynamiques attendus par le moteur: `drawbridgePivot`, `leverGroup.userData.armPivot`, `chestGroup.userData.lidPivot/glowOrb`, `macePedestal.userData.maceObj`, `courtyardBrazier.userData.flameGroup/light`, `hellRelic.userData.crown/gem`, `bookMeshes`, `lavaMesh`, `swampWaterMesh`, `flameMeshes`, `torchLights`, `terrainMeshes`, `worldObjects`.
 
-## Audio et FX
+## Armes & bouclier (Blender)
 
+- Meshes authored: `tools/build_ph_weapons.py` → GLB `public/assets/weapons/weapons.glb` + scène `assets/blender/ph_weapons.blend`.
+- Script lancé dans Blender via le **MCP officiel** (Blender Lab, Blender 5.3, `execute_blender_code`). L'ancien pont socket `tools/blender_socket.py` (addon communautaire) reste dispo en secours.
+- Bouclier : face héraldique vers -Y (Blender), dos (`phw_shield_grip/strap/mitton`) vers +Y. En jeu il est retourné (`FRAMING.shield.rotY = PI`) pour que le joueur voie la poignée.
+- Racines GLB = noms d'armes: `sword, mace, staff, shield, pickaxe, raystaff, bow, boomerang, arrow`. Gemmes animées: `staff_orb`, `ray_orb`.
+- Conventions: poignée à l'origine, arme vers +Y (Three), bouclier face à +Z, flèche pointe +Z (`lookAt`).
+- Chargement jeu: `src/game/weaponKit.ts` (`ensureWeaponKit`, `swapRigMesh`) appelé depuis `engine.applyWeaponKit()`; les rigs gardent leurs animations, seul leur contenu change. Recadrage FPS dans la table `FRAMING`.
+- `createSwordViewModel` & co. restent en fallback procédural si le GLB est absent.
+
+## Audio et FX
 - Synthèse procédurale Web Audio sans fichiers externes: `src/game/audio.ts`.
 - Les surfaces de pas sont déterminées par `getFootstepSurface` dans `src/game/rules.ts` selon la zone: pierre, herbe, boue, obsidienne.
 - Les pas sont déclenchés par distance réellement parcourue dans `updatePlayer`, pas par un simple timer.
