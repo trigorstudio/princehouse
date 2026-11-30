@@ -39,6 +39,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       typeof localStorage !== 'undefined' &&
       (localStorage.getItem('ph_save_v1') !== null || localStorage.getItem('proto_save_v1') !== null),
   );
+  const adminToolsVisible =
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('admin');
 
   const resetSave = () => {
     if (!window.confirm('Effacer toute la sauvegarde ? (aventure + déblocage prototype)')) return;
@@ -162,7 +164,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             )}
           </div>
 
-          {!adventureUnlocked && (
+          {!adventureUnlocked && adminToolsVisible && (
             <button
               type="button"
               data-testid="admin-unlock-btn"
@@ -176,14 +178,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            data-testid="admin-unlock-all-btn"
-            onClick={unlockAllItems}
-            className="mt-1 px-4 py-1.5 bg-transparent hover:bg-[#2a2410] text-[#8a7a3a] hover:text-[#e0c76e] text-[11px] font-bold tracking-wider border border-[#4a3d1a] transition-colors cursor-pointer whitespace-nowrap"
-          >
-            Admin : unlock all
-          </button>
+          {adminToolsVisible && (
+            <button
+              type="button"
+              data-testid="admin-unlock-all-btn"
+              onClick={unlockAllItems}
+              className="mt-1 px-4 py-1.5 bg-transparent hover:bg-[#2a2410] text-[#8a7a3a] hover:text-[#e0c76e] text-[11px] font-bold tracking-wider border border-[#4a3d1a] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Admin : unlock all
+            </button>
+          )}
 
           {(hasSave || adventureUnlocked) && (
             <button
