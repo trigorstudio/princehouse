@@ -236,7 +236,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         {hints.move} Déplacer · {hints.sprint} Sprint · {hints.jump} Sauter · {hints.interact} Interagir · {hints.leftHand} · {hints.rightHand}
         <div className="absolute right-0 bottom-0 flex items-center gap-4 pointer-events-auto">
           <a
-            href="https://github.com/trigortech/princehouse"
+            href="https://github.com/trigorstudio/princehouse"
             target="_blank"
             rel="noopener noreferrer"
             aria-label="GitHub · Prince House"
