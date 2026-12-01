@@ -10,7 +10,8 @@ PROJECT = r"C:\Users\Utilisateur\Desktop\trigortech\princehouse"
 GLB_PATH = os.path.join(PROJECT, "public", "assets", "weapons", "weapons.glb")
 BLEND_PATH = os.path.join(PROJECT, "assets", "blender", "ph_weapons.blend")
 
-ROOTS = ("sword", "mace", "staff", "shield", "pickaxe", "raystaff", "bow", "boomerang", "arrow")
+ROOTS = ("sword", "mace", "staff", "shield", "pickaxe", "raystaff", "bow", "boomerang", "arrow", "excalibur")
+REFERENCE_IMAGE = os.path.join(PROJECT, "assets", "reference", "excalibur_ref.png")
 
 
 def reset_collection():
@@ -196,6 +197,141 @@ def parent_all(name, parts, col):
     return empty
 
 
+def tapered_blade(name, z0, length, base_w, base_t, mat, col, segments=10, taper=0.98, taper_pow=1.35):
+    """Lame effilée : large à la base, pointe nette. taper/taper_pow règlent l'effilement."""
+    bm = bmesh.new()
+    rings = []
+    for i in range(segments + 1):
+        t = i / segments
+        z = z0 + length * t
+        w = base_w * max(0.02, 1.0 - (t ** taper_pow) * taper)
+        th = base_t * max(0.02, 1.0 - (t ** 1.1) * 0.85)
+        rings.append([
+            bm.verts.new((0.0, th, z)),
+            bm.verts.new((w, 0.0, z)),
+            bm.verts.new((0.0, -th, z)),
+            bm.verts.new((-w, 0.0, z)),
+        ])
+    tip = bm.verts.new((0.0, 0.0, z0 + length + base_w * 1.7))
+    for a, b in zip(rings, rings[1:]):
+        for i in range(4):
+            j = (i + 1) % 4
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    last = rings[-1]
+    for i in range(4):
+        j = (i + 1) % 4
+        bm.faces.new((last[i], last[j], tip))
+    bm.faces.new(list(reversed(rings[0])))
+    return finish_mesh(bm, name, mat, col)
+
+
+def build_excalibur(col, blade_mat, gold, ruby, sapphire, steel_dark):
+    e = []
+    # ---------- lame : large, bords presque parallèles, pointe courte ----------
+    e.append(tapered_blade("phw_exc_blade", 0.07, 0.78, 0.072, 0.020, blade_mat, col, 10, taper=0.62, taper_pow=2.6))
+    # ricasso doré à la base de la lame
+    e.append(box("phw_exc_ricasso", (0.0, 0.0, 0.052), (0.098, 0.030, 0.060), gold, col))
+    e.append(box("phw_exc_collar", (0.0, 0.0, 0.100), (0.082, 0.024, 0.026), steel_dark, col))
+
+    # ---------- garde ailée ----------
+    e.append(octa("phw_exc_guard_core", 0.058, gold, col, (0.0, 0.0, 0.008), (1.6, 0.44, 0.78)))
+    for sign, tag in ((-1, "L"), (1, "R")):
+        pts = [
+            (sign * 0.016, 0.0, 0.004),
+            (sign * 0.075, 0.0, 0.004),
+            (sign * 0.135, 0.0, 0.010),
+            (sign * 0.185, 0.0, 0.026),
+            (sign * 0.222, 0.0, 0.050),
+            (sign * 0.245, 0.0, 0.074),
+        ]
+        radii = [0.034, 0.031, 0.027, 0.020, 0.012, 0.005]
+        e.append(loft(f"phw_exc_wing_{tag}", pts, radii, gold, col, sides=4, scale_y=0.32))
+        # fleur de lys gravée sur l'aile (petit losange en relief)
+        e.append(octa(f"phw_exc_fleur_{tag}", 0.024, gold, col, (sign * 0.125, -0.013, 0.010), (1.0, 0.30, 1.4)))
+        # pointe d'aile relevée
+        e.append(loft(
+            f"phw_exc_wingtip_{tag}",
+            [(sign * 0.234, 0.0, 0.064), (sign * 0.258, 0.0, 0.100)],
+            [0.011, 0.002],
+            gold,
+            col,
+            sides=4,
+        ))
+
+    # ---------- couronne à 5 pointes, basse, avancée devant la lame ----------
+    e.append(box("phw_exc_crown_band", (0.0, -0.030, 0.076), (0.140, 0.026, 0.018), gold, col))
+    for i, x in enumerate((-0.056, -0.028, 0.0, 0.028, 0.056)):
+        h = 0.026 if i in (0, 4) else 0.034 if i in (1, 3) else 0.042
+        e.append(loft(
+            f"phw_exc_crown_{i}",
+            [(x, -0.030, 0.085), (x, -0.030, 0.085 + h)],
+            [0.011, 0.0015],
+            gold,
+            col,
+            sides=4,
+        ))
+    # perles de la couronne
+    for i, x in enumerate((-0.056, -0.028, 0.028, 0.056)):
+        e.append(octa(f"phw_exc_pearl_{i}", 0.008, gold, col, (x, -0.030, 0.089)))
+
+    # ---------- poignée courte et trapue ----------
+    grip_pts = [(0.0, 0.0, -0.002), (0.0, 0.0, -0.045), (0.0, 0.0, -0.095), (0.0, 0.0, -0.140), (0.0, 0.0, -0.175)]
+    e.append(loft("phw_exc_grip", grip_pts, [0.034, 0.037, 0.035, 0.037, 0.030], gold, col, sides=6))
+    # gemme rouge enchâssée
+    e.append(octa("phw_exc_gem", 0.028, ruby, col, (0.0, -0.030, -0.095), (1.0, 0.55, 1.3)))
+    # anneau de la poignée
+    e.append(cylinder_along_z("phw_exc_grip_ring", -0.184, -0.170, 0.036, 0.036, gold, col, 6))
+
+    # ---------- pommeau saphir ----------
+    e.append(octa("phw_exc_pommel_gem", 0.050, sapphire, col, (0.0, 0.0, -0.228), (1.0, 0.95, 1.1)))
+    e.append(octa("phw_exc_pommel_cap", 0.033, gold, col, (0.0, 0.0, -0.190), (1.0, 0.6, 0.5)))
+
+    return parent_all("excalibur", e, col)
+
+
+def add_reference_plane(col, image_path, width=1.6, center_z=0.42, y=0.62):
+    """Plan portant l'image de référence, derrière l'épée, pour modeler par-dessus."""
+    if os.path.exists(image_path) is False:
+        print("REFERENCE MISSING", image_path)
+        return None
+    img = bpy.data.images.load(image_path, check_existing=True)
+    mat = bpy.data.materials.get("phw_reference")
+    if mat is None:
+        mat = bpy.data.materials.new("phw_reference")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    em = nt.nodes.new("ShaderNodeEmission")
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = img
+    tex.interpolation = "Linear"
+    em.inputs["Strength"].default_value = 1.0
+    nt.links.new(tex.outputs["Color"], em.inputs["Color"])
+    nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+
+    bm = bmesh.new()
+    h = width / 2
+    verts = [
+        bm.verts.new((-h, 0.0, -h)),
+        bm.verts.new((h, 0.0, -h)),
+        bm.verts.new((h, 0.0, h)),
+        bm.verts.new((-h, 0.0, h)),
+    ]
+    bm.faces.new(verts)
+    # UVs indispensables : sans couche UV la texture s'effondre sur un seul pixel
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    quad_uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    for face in bm.faces:
+        for i, loop in enumerate(face.loops):
+            loop[uv_layer].uv = quad_uvs[i]
+    bm.normal_update()
+    obj = finish_mesh(bm, "phw_reference_plane", mat, col)
+    obj.location = (0.0, y, center_z)
+    obj.visible_shadow = False
+    return obj
+
+
 def build():
     col = reset_collection()
     steel = make_mat("phw_steel", (0.70, 0.74, 0.80), metal=0.35, rough=0.38)
@@ -214,6 +350,8 @@ def build():
     fire = make_mat("phw_fire", (1.0, 0.32, 0.05), metal=0.05, rough=0.15, emit=(1.0, 0.28, 0.02), emit_strength=1.9)
     crystal = make_mat("phw_crystal", (0.35, 0.85, 1.0), metal=0.15, rough=0.08, emit=(0.15, 0.65, 1.0), emit_strength=2.2)
     obsidian = make_mat("phw_obsidian", (0.08, 0.09, 0.11), metal=0.7, rough=0.28)
+    blade_blue = make_mat("phw_blade_blue", (0.56, 0.67, 0.85), metal=0.45, rough=0.3)
+    sapphire = make_mat("phw_sapphire", (0.10, 0.16, 0.72), metal=0.3, rough=0.12, emit=(0.04, 0.09, 0.5), emit_strength=0.8)
     string_mat = make_mat("phw_string", (0.86, 0.82, 0.7), metal=0.0, rough=0.6)
     horn = make_mat("phw_horn", (0.72, 0.62, 0.38), metal=0.15, rough=0.45)
     boom = make_mat("phw_boom", (0.72, 0.48, 0.22), metal=0.05, rough=0.62)
@@ -556,6 +694,12 @@ def build():
         ))
     parts["arrow"] = parent_all("arrow", arrow, col)
 
+    # ---------- EXCALIBUR (épée secrète de la forêt) ----------
+    parts["excalibur"] = build_excalibur(col, blade_blue, gold, ruby, sapphire, steel_dark)
+
+    # Plan de référence pour modéliser par-dessus (jamais exporté)
+    add_reference_plane(col, REFERENCE_IMAGE)
+
     # Bake scale only (orb octahedra). Keep location so the gem spins on its own center.
     bpy.context.view_layer.update()
     for root in parts.values():
@@ -599,11 +743,15 @@ def export_glb(parts):
 
 def present(parts):
     # lineup for the open viewport
-    order = ["sword", "mace", "staff", "shield", "pickaxe", "raystaff", "bow", "boomerang", "arrow"]
+    order = ["sword", "mace", "staff", "shield", "pickaxe", "raystaff", "bow", "boomerang", "arrow", "excalibur"]
     for i, name in enumerate(order):
         root = parts[name]
-        root.location = ((i - 4) * 1.15, 0.0, 0.0)
+        root.location = ((i - 4.5) * 1.15, 0.0, 0.0)
         root.rotation_euler = (0, 0, 0)
+    # le plan de référence se place derrière Excalibur
+    ref_plane = bpy.data.objects.get("phw_reference_plane")
+    if ref_plane is not None:
+        ref_plane.location = (parts["excalibur"].location.x, 0.62, 0.42)
     # turn pickaxe and bow so the interesting side faces the default camera (-Y)
     parts["pickaxe"].rotation_euler = (0, 0, math.pi)
     parts["bow"].rotation_euler = (0, 0, math.pi)

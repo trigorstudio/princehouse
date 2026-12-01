@@ -22,6 +22,9 @@ export const ATTACK_STEP_DURATION = 0.14;
 export const ATTACK_STEP_SPEED = 4.4;
 export const SWORD_BASE_DAMAGE = 28;
 export const SWORD_LUNGE_DAMAGE = 44;
+/** Excalibur : l'épée de la forêt, nettement plus forte que l'épée de départ. */
+export const EXCALIBUR_BASE_DAMAGE = 52;
+export const EXCALIBUR_LUNGE_DAMAGE = 84;
 export const MACE_BASE_DAMAGE = 48;
 export const MACE_LUNGE_DAMAGE = 72;
 export const AERIAL_HIT_BOUNCE_VELOCITY = 5.8;
@@ -37,7 +40,14 @@ export const DIVE_ATTACK_SLOW_MULTIPLIER = 0.35;
 export const SHIELD_FRONT_MIN_DOT = 0.2; // ~157 deg frontal arc (~78.5 deg each side)
 
 export function computeDiveAttackDamage(weapon: RightHandWeapon): number {
-  const base = weapon === 'mace' ? MACE_BASE_DAMAGE : weapon === 'pickaxe' ? 18 : SWORD_BASE_DAMAGE;
+  const base =
+    weapon === 'mace'
+      ? MACE_BASE_DAMAGE
+      : weapon === 'pickaxe'
+      ? 18
+      : weapon === 'excalibur'
+      ? EXCALIBUR_BASE_DAMAGE
+      : SWORD_BASE_DAMAGE;
   return base * DIVE_ATTACK_DAMAGE_MULTIPLIER;
 }
 

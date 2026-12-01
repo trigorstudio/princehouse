@@ -45,3 +45,6 @@ __pycache__/
 /tools/test_bridge*.ts
 /tools/test_dbg.ts
 /tools/test_window.ts
+
+# Renders debug armes regenerables (frame_weapons.py / previews)
+/tools/weapon_previews/

@@ -60,6 +60,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                 style={{ width: `${hpPct}%` }}
               />
             </div>
+            <div className="mt-1 text-[10px] tracking-wider text-[#9c8c74]" data-testid="hud-kills">
+              Ennemis vaincus :{' '}
+              <span className="text-[#e8dac0] font-bold tabular-nums">{hud.kills}</span>
+            </div>
           </div>
 
           {/* Mana Bar (débloquée avec un bâton) */}
@@ -131,6 +135,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     ['divingSuit', 'Scaph.'],
                     ['rayStaff', 'Rayon'],
                     ['bow', 'Arc'],
+                    ['excalibur', 'Excal.'],
                   ] as const
                 ).map(([id, label]) => (
                   <div
@@ -328,6 +333,8 @@ export const GameHud: React.FC<GameHudProps> = ({
               ? 'Boomerang (gratuit)'
               : hud.rightWeapon === 'bow'
               ? 'Arc du chasseur (portée ×2)'
+              : hud.rightWeapon === 'excalibur'
+              ? '⚔ Excalibur (52 dégâts)'
               : 'Épée longue'}
           </div>
         </div>

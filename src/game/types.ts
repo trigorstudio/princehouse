@@ -4,7 +4,7 @@ export type KeyboardLayout = 'azerty' | 'qwerty';
 
 export type WorldMode = 'niveau0' | 'princehouse';
 
-export type RightHandWeapon = 'sword' | 'staff' | 'mace' | 'pickaxe' | 'raystaff' | 'boomerang' | 'bow';
+export type RightHandWeapon = 'sword' | 'staff' | 'mace' | 'pickaxe' | 'raystaff' | 'boomerang' | 'bow' | 'excalibur';
 
 export type ZoneId =
   | 'bridge'
@@ -100,11 +100,12 @@ export type PhItemId =
   | 'doubleJump'
   | 'divingSuit'
   | 'rayStaff'
-  | 'bow';
+  | 'bow'
+  | 'excalibur';
 
 export interface InteractableItem {
   id: string;
-  kind: 'checkpoint' | 'lever' | 'note' | 'book' | 'chest' | 'portal' | 'mace_pickup' | 'boomerang_chest' | 'ph_item' | 'ph_door' | 'ph_chest';
+  kind: 'checkpoint' | 'lever' | 'note' | 'book' | 'chest' | 'portal' | 'mace_pickup' | 'boomerang_chest' | 'ph_item' | 'ph_door' | 'ph_chest' | 'ph_excalibur';
   position: Vec3;
   radius: number;
   label: string;
@@ -156,6 +157,8 @@ export interface PhProgression {
   hasDivingSuit: boolean;
   hasRayStaff: boolean;
   hasBow: boolean;
+  /** Épée légendaire arrachée à la pierre de la forêt (100 âmes). */
+  hasExcalibur: boolean;
   dynamicFlags: Record<string, boolean>;
   activeCheckpoint: CheckpointId;
   mageDefeated: boolean;

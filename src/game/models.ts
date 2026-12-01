@@ -1558,3 +1558,252 @@ export function createBoomerangViewModel(): THREE.Group {
   g.rotation.x = -0.5;
   return g;
 }
+
+/** Repli procédural d'Excalibur (le GLB Blender le remplace au chargement). */
+export function createExcaliburViewModel(): THREE.Group {
+  const g = new THREE.Group();
+  const steel = new THREE.MeshStandardMaterial({ color: 0x8fa8c8, metalness: 0.45, roughness: 0.3, flatShading: true });
+  const gold = new THREE.MeshStandardMaterial({ color: 0xe8c548, metalness: 0.5, roughness: 0.28, flatShading: true });
+  const ruby = new THREE.MeshStandardMaterial({ color: 0xc01a1a, emissive: 0x6a0a0a, roughness: 0.2, flatShading: true });
+  const sapphire = new THREE.MeshStandardMaterial({ color: 0x2a3fd0, emissive: 0x101a66, roughness: 0.2, flatShading: true });
+
+  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.74, 0.026), steel);
+  blade.position.y = 0.45;
+  g.add(blade);
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.063, 0.14, 4), steel);
+  tip.rotation.y = Math.PI / 4;
+  tip.position.y = 0.88;
+  g.add(tip);
+  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.045, 0.05), gold);
+  guard.position.y = 0.03;
+  g.add(guard);
+  for (const s of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.16, 4), gold);
+    wing.rotation.z = s * -1.1;
+    wing.position.set(s * 0.17, 0.08, 0);
+    g.add(wing);
+  }
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.030, 0.16, 6), gold);
+  grip.position.y = -0.09;
+  g.add(grip);
+  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.028, 0), ruby);
+  gem.position.set(0, -0.09, -0.03);
+  g.add(gem);
+  const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.05, 0), sapphire);
+  pommel.position.y = -0.21;
+  g.add(pommel);
+  return g;
+}
+
+/**
+ * Squelette d'un chevalier mort, assis contre un arbre, une note sur les genoux.
+ * L'arbre est inclus pour garantir le décor quel que soit l'emplacement.
+ */
+export function createSkeletonSittingModel(tex: Ps1Textures): THREE.Group {
+  const g = new THREE.Group();
+  const bone = new THREE.MeshStandardMaterial({
+    map: tex.bone,
+    color: 0xe8dfc8,
+    roughness: 0.85,
+    metalness: 0.02,
+    flatShading: true,
+  });
+  const boneDark = new THREE.MeshStandardMaterial({ color: 0x8c8270, roughness: 0.9, flatShading: true });
+  const bark = new THREE.MeshStandardMaterial({ color: 0x4a3324, roughness: 0.95, flatShading: true });
+  const leaves = new THREE.MeshStandardMaterial({ color: 0x2f5133, roughness: 0.95, flatShading: true });
+  const rag = new THREE.MeshStandardMaterial({ color: 0x5a3a34, roughness: 0.95, flatShading: true });
+  const paper = new THREE.MeshStandardMaterial({
+    color: 0xe8dcc0,
+    emissive: 0x2a2418,
+    roughness: 0.9,
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+
+  // ---- arbre ----
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.30, 2.9, 7), bark);
+  trunk.position.y = 1.45;
+  g.add(trunk);
+  for (const [r, h, y] of [
+    [1.05, 1.5, 2.7],
+    [0.78, 1.25, 3.5],
+    [0.5, 1.0, 4.2],
+  ] as Array<[number, number, number]>) {
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), leaves);
+    cone.position.y = y;
+    cone.rotation.y = y;
+    g.add(cone);
+  }
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.4;
+    const root = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.16, 0.5), bark);
+    root.position.set(Math.cos(a) * 0.3, 0.06, Math.sin(a) * 0.3);
+    root.rotation.y = -a;
+    g.add(root);
+  }
+
+  // ---- squelette assis, dos au tronc ----
+  const sk = new THREE.Group();
+  sk.position.set(0, 0, 0.42);
+  // face à la lisière (+Z local) : le passant le voit de face
+  sk.rotation.y = 0;
+  g.add(sk);
+
+  // bassin posé au sol
+  const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.14, 0.22), bone);
+  pelvis.position.y = 0.30;
+  sk.add(pelvis);
+
+  // colonne affaissée
+  const spine = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.46, 0.16), bone);
+  spine.position.set(0, 0.58, -0.05);
+  spine.rotation.x = -0.32;
+  sk.add(spine);
+
+  // côtes
+  for (let i = 0; i < 3; i++) {
+    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.34 - i * 0.05, 0.05, 0.16), boneDark);
+    rib.position.set(0, 0.62 + i * 0.09, -0.02);
+    rib.rotation.x = -0.32;
+    sk.add(rib);
+  }
+
+  // crâne penché sur la poitrine
+  const skull = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.28, 0.26), bone);
+  skull.position.set(0, 0.90, 0.02);
+  skull.rotation.x = 0.45;
+  sk.add(skull);
+  const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.07, 0.20), bone);
+  jaw.position.set(0, 0.78, 0.10);
+  jaw.rotation.x = 0.45;
+  sk.add(jaw);
+  for (const sx of [-0.07, 0.07]) {
+    const socket = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 0.03), new THREE.MeshStandardMaterial({ color: 0x14100c, roughness: 1 }));
+    socket.position.set(sx, 0.94, 0.15);
+    sk.add(socket);
+  }
+
+  // jambes tendues vers l'avant
+  for (const side of [-1, 1]) {
+    const thigh = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.44), bone);
+    thigh.position.set(side * 0.11, 0.26, 0.24);
+    thigh.rotation.x = 0.08;
+    sk.add(thigh);
+    const shin = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.42), bone);
+    shin.position.set(side * 0.12, 0.20, 0.62);
+    sk.add(shin);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.07, 0.16), boneDark);
+    foot.position.set(side * 0.12, 0.12, 0.86);
+    sk.add(foot);
+    // bras ballants
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.42, 0.09), bone);
+    arm.position.set(side * 0.24, 0.50, -0.02);
+    arm.rotation.z = side * 0.14;
+    sk.add(arm);
+  }
+
+  // lambeaux de cape
+  const cape = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.5), rag);
+  cape.position.set(0, 0.10, 0.1);
+  cape.rotation.x = -0.1;
+  sk.add(cape);
+
+  // la note posée sur les genoux
+  const note = new THREE.Mesh(new THREE.PlaneGeometry(0.20, 0.27), paper);
+  note.position.set(0.02, 0.30, 0.44);
+  note.rotation.x = -Math.PI / 2 + 0.35;
+  note.rotation.z = 0.12;
+  sk.add(note);
+  const noteSeal = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.01, 0.05), boneDark);
+  noteSeal.position.set(0.02, 0.315, 0.40);
+  sk.add(noteSeal);
+
+  g.traverse((o) => {
+    o.castShadow = true;
+    o.receiveShadow = true;
+  });
+  g.userData.noteMesh = note;
+  return g;
+}
+
+/**
+ * La pierre d'Excalibur : bloc de granit fissuré où l'épée est plantée.
+ * Retourne le socle et le point d'ancrage de l'épée (`userData.bladeAnchor`).
+ */
+export function createExcaliburStoneModel(tex: Ps1Textures): THREE.Group {
+  const g = new THREE.Group();
+  const stone = new THREE.MeshStandardMaterial({
+    map: tex.castleStone,
+    color: 0xd8dde4,
+    roughness: 0.85,
+    metalness: 0.02,
+    flatShading: true,
+  });
+  const stoneDark = new THREE.MeshStandardMaterial({
+    color: 0x6d747e,
+    roughness: 0.9,
+    metalness: 0.02,
+    flatShading: true,
+  });
+  const moss = new THREE.MeshStandardMaterial({ color: 0x4a6b3a, roughness: 0.95, flatShading: true });
+  const rune = new THREE.MeshStandardMaterial({
+    color: 0x6fd0ff,
+    emissive: 0x1a6a9a,
+    emissiveIntensity: 1.2,
+    roughness: 0.4,
+    flatShading: true,
+  });
+
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.78, 0.26, 7), stone);
+  base.position.y = 0.13;
+  g.add(base);
+
+  const body = new THREE.Mesh(new THREE.DodecahedronGeometry(0.52, 0), stoneDark);
+  body.position.y = 0.62;
+  body.scale.set(1.0, 1.15, 0.9);
+  body.rotation.y = 0.4;
+  g.add(body);
+
+  const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(0.34, 0), stone);
+  crown.position.set(0.06, 1.02, -0.04);
+  crown.scale.set(1.05, 0.7, 0.95);
+  crown.rotation.set(0.2, 0.9, 0.1);
+  g.add(crown);
+
+  // fissure et mousse
+  const crack = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.42, 0.06), new THREE.MeshStandardMaterial({ color: 0x2b2f35, roughness: 1 }));
+  crack.position.set(0, 0.95, 0.42);
+  crack.rotation.x = 0.12;
+  g.add(crack);
+
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.3;
+    const patch = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.05, 0.16), moss);
+    patch.position.set(Math.cos(a) * 0.42, 0.28 + (i % 2) * 0.12, Math.sin(a) * 0.40);
+    patch.rotation.y = a;
+    g.add(patch);
+  }
+
+  // runes gravées sur le socle
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const r = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.10, 0.02), rune);
+    r.position.set(Math.cos(a) * 0.68, 0.14, Math.sin(a) * 0.68);
+    r.rotation.y = -a + Math.PI / 2;
+    g.add(r);
+  }
+
+  g.traverse((c) => {
+    c.castShadow = true;
+    c.receiveShadow = true;
+  });
+
+  // ancrage de l'épée plantée dans la pierre
+  const bladeAnchor = new THREE.Group();
+  bladeAnchor.position.set(0, 1.42, 0.02);
+  bladeAnchor.rotation.z = 0.06;
+  g.add(bladeAnchor);
+  g.userData.bladeAnchor = bladeAnchor;
+
+  return g;
+}

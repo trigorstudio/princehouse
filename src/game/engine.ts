@@ -21,14 +21,17 @@ import {
   createArrowMesh,
   createSkeletonModel,
   createShieldViewModel,
-  createStaffViewModel,
-  createSwordViewModel,
+    createStaffViewModel,
+    createSwordViewModel,
+    createExcaliburViewModel,
+        createExcaliburStoneModel,
+        createSkeletonSittingModel,
   createXyzGizmoModel,
   type XyzGizmoRig,
 } from './models';
 import { buildWorldCoreScene, type BuiltWorld } from './worldBuilder';
 import { disposeBlenderEnvironment, loadBlenderEnvironment } from './blenderWorld';
-import { createWeaponObject, ensureWeaponKit, swapRigMesh, type WeaponKitName } from './weaponKit';
+import { createWeaponObject, ensureWeaponKit, isWeaponKitReady, swapRigMesh, type WeaponKitName } from './weaponKit';
 import { buildEnemySpawns, buildInteractables, type EnemySpawnSpec } from './worldLayout';
 import { buildPhDataOnly, disposePhWorld, type BuiltPhWorld } from './princehouse/phBuilder';
 import { loadPhGlbWorld } from './princehouse/phBlenderWorld';
@@ -84,8 +87,10 @@ import {
   MACE_LUNGE_DAMAGE,
   SPRINT_SPEED,
   SWORD_BASE_DAMAGE,
-  SWORD_LUNGE_DAMAGE,
-  WALK_SPEED,
+    EXCALIBUR_BASE_DAMAGE,
+    EXCALIBUR_LUNGE_DAMAGE,
+    SWORD_LUNGE_DAMAGE,
+    WALK_SPEED,
   ZONE_LABELS,
   calculateIncomingDamage,
   computeAttackStepVelocity,
@@ -288,6 +293,23 @@ export class QueensDomainEngine {
   // Viewmodel rig attached to camera
   private viewModelRoot = new THREE.Group();
   private swordRig: THREE.Group;
+  private excaliburRig: THREE.Group;
+  /** Pierre d'Excalibur plantée dans la forêt (null hors mode Prince House). */
+  private excaliburStone: THREE.Group | null = null;
+  private excaliburBladeAnchor: THREE.Object3D | null = null;
+  /** Squelette assis contre un arbre, avec la note d'Excalibur. */
+  private excaliburNote: THREE.Group | null = null;
+  /** Sprite « N 💀 » au-dessus de la pierre. */
+  private excaliburCounter: THREE.Sprite | null = null;
+  private excaliburCounterCanvas: HTMLCanvasElement | null = null;
+  private excaliburCounterTexture: THREE.CanvasTexture | null = null;
+  private excaliburCounterValue = -1;
+  /** Nombre d'âmes requises pour arracher Excalibur. */
+    public static readonly EXCALIBUR_SOULS = 100;
+    /** Décalage X du monde Prince House (coordonnées authored locales). */
+    private static readonly PH_OFFSET = 1000;
+    /** Position LOCALE de la pierre d'Excalibur, dans la forêt. */
+    private static readonly EXCALIBUR_SPOT = { x: 112, z: 35.5 };
   private maceRig: THREE.Group;
   private staffRig: THREE.Group;
   private pickaxeRig: THREE.Group;
@@ -594,12 +616,14 @@ export class QueensDomainEngine {
     this.boomerangRig = createBoomerangViewModel();
     this.bowRig = createBowViewModel();
     this.shieldRig = createShieldViewModel(this.textures);
-    this.maceRig.visible = false;
+        this.excaliburRig = createExcaliburViewModel();
+        this.maceRig.visible = false;
     this.staffRig.visible = false;
     this.pickaxeRig.visible = false;
     this.raystaffRig.visible = false;
     this.boomerangRig.visible = false;
     this.bowRig.visible = false;
+    this.excaliburRig.visible = false;
 
     this.swordRig.position.set(0.38, -0.34, -0.58);
     this.maceRig.position.set(0.41, -0.38, -0.58);
@@ -610,8 +634,9 @@ export class QueensDomainEngine {
     this.bowRig.position.set(0.36, -0.4, -0.68);
     this.bowRig.scale.setScalar(0.82);
     this.shieldRig.position.set(-0.42, -0.34, -0.54);
-    this.shieldRig.scale.setScalar(1.18);
-    this.viewModelRoot.add(this.swordRig, this.maceRig, this.staffRig, this.pickaxeRig, this.raystaffRig, this.boomerangRig, this.bowRig, this.shieldRig);
+        this.shieldRig.scale.setScalar(1.18);
+        this.excaliburRig.position.set(0.44, -0.52, -0.64);
+        this.viewModelRoot.add(this.swordRig, this.maceRig, this.staffRig, this.pickaxeRig, this.raystaffRig, this.boomerangRig, this.bowRig, this.shieldRig, this.excaliburRig);
     // Projectile boomerang : conteneur remplacé par le mesh Blender dès que le kit est prêt.
     const boomerangMesh = new THREE.Group();
     boomerangMesh.visible = false;
@@ -1025,12 +1050,14 @@ export class QueensDomainEngine {
   private ensurePhWorld() {
     if (!this.phWorld) {
       this.phWorld = buildPhDataOnly(this.scene);
-      this.buildPhBowChest();
-      void loadPhGlbWorld(this.phWorld)
-        .then(() => {
-          this.applyPhRestoredVisuals();
-          this.rebuildCustomPropsAndColliders();
-        })
+            this.buildPhBowChest();
+                        this.buildExcaliburStone();
+                  void loadPhGlbWorld(this.phWorld)
+                    .then(() => {
+                      this.applyPhRestoredVisuals();
+                      this.rebuildCustomPropsAndColliders();
+                      this.addExcaliburCollider();
+                    })
         .catch((err) => console.warn('[ph] chargement GLB échoué', err));
     }
   }
@@ -1121,31 +1148,200 @@ export class QueensDomainEngine {
     return this.interactables;
   }
 
+  /**
+   * Excalibur : la pierre scellée de la forêt, l'épée plantée dedans et le
+   * compteur d'âmes (« N 💀 ») qui flotte au-dessus.
+   */
+  private buildExcaliburStone() {
+    if (this.excaliburStone) return;
+    const group = createExcaliburStoneModel(this.textures);
+    group.position.set(
+      QueensDomainEngine.PH_OFFSET + QueensDomainEngine.EXCALIBUR_SPOT.x,
+      0,
+      QueensDomainEngine.EXCALIBUR_SPOT.z,
+    );
+    group.rotation.y = -0.6;
+    this.scene.add(group);
+    this.excaliburStone = group;
+
+    const anchor = group.userData.bladeAnchor as THREE.Object3D;
+    this.excaliburBladeAnchor = anchor;
+    // épée plantée : pointe vers le bas, dans le rocher
+        const planted = (isWeaponKitReady() ? createWeaponObject('excalibur') : null) ?? createExcaliburViewModel();
+        planted.rotation.x = Math.PI;
+        planted.scale.setScalar(1.2);
+    planted.traverse((o) => {
+      if (o instanceof THREE.Mesh) o.castShadow = true;
+    });
+    anchor.add(planted);
+
+        // halo magique : la pierre et l'épée restent lisibles de loin (aucun compteur affiché)
+                const glow = new THREE.PointLight(0x7fd4ff, 6.0, 14, 1.4);
+                glow.position.set(0, 2.0, 0);
+                group.add(glow);
+
+                // le chevalier mort, assis contre son arbre, à quelques pas de la lame
+                const deadKnight = createSkeletonSittingModel(this.textures);
+                        deadKnight.position.set(
+                          group.position.x - 8.0,
+                          0,
+                          group.position.z + 10.5,
+                        );
+                        // assis dos à l'arbre, tourné vers l'ouest : le passant le voit de face
+                        deadKnight.rotation.y = -Math.PI / 2;
+                this.scene.add(deadKnight);
+                this.excaliburNote = deadKnight;
+              }
+
+  /** Redessine le sprite « N / 100 💀 » (dessin vectoriel, pas d'emoji système). */
+    private updateExcaliburCounter(force = false) {
+      const kills = this.combat.kills;
+      if (!force && kills === this.excaliburCounterValue) return;
+      this.excaliburCounterValue = kills;
+      const canvas = this.excaliburCounterCanvas;
+      const ctx = canvas?.getContext('2d');
+      if (!canvas || !ctx) return;
+      const ready = kills >= QueensDomainEngine.EXCALIBUR_SOULS;
+      const shown = Math.min(kills, QueensDomainEngine.EXCALIBUR_SOULS);
+      const W = canvas.width;
+      const H = canvas.height;
+
+      ctx.clearRect(0, 0, W, H);
+
+      // panneau arrondi
+      ctx.fillStyle = ready ? 'rgba(34, 24, 4, 0.90)' : 'rgba(6, 9, 13, 0.86)';
+      ctx.strokeStyle = ready ? '#f2c94c' : '#6b7a8a';
+      ctx.lineWidth = 7;
+      const r = 24;
+      ctx.beginPath();
+      ctx.moveTo(r, 8);
+      ctx.lineTo(W - r, 8);
+      ctx.quadraticCurveTo(W - 8, 8, W - 8, r);
+      ctx.lineTo(W - 8, H - r);
+      ctx.quadraticCurveTo(W - 8, H - 8, W - r, H - 8);
+      ctx.lineTo(r, H - 8);
+      ctx.quadraticCurveTo(8, H - 8, 8, H - r);
+      ctx.lineTo(8, r);
+      ctx.quadraticCurveTo(8, 8, r, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // crâne à gauche
+      ctx.save();
+      ctx.translate(78, 82);
+      ctx.fillStyle = ready ? '#fff3cf' : '#e2e9f1';
+      ctx.strokeStyle = ready ? '#8a6a12' : '#2a333d';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(0, -8, 40, Math.PI, 0);
+      ctx.lineTo(31, 22);
+      ctx.quadraticCurveTo(31, 38, 9, 40);
+      ctx.lineTo(-9, 40);
+      ctx.quadraticCurveTo(-31, 38, -31, 22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = ready ? '#3a2a05' : '#161d24';
+      ctx.beginPath();
+      ctx.ellipse(-15, 0, 11, 13, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(15, 0, 11, 13, -0.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = ctx.fillStyle;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(-14, 28);
+      ctx.lineTo(-14, 40);
+      ctx.moveTo(0, 28);
+      ctx.lineTo(0, 42);
+      ctx.moveTo(14, 28);
+      ctx.lineTo(14, 40);
+      ctx.stroke();
+      ctx.restore();
+
+      // « N / 100 »
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 96px sans-serif';
+            ctx.fillStyle = ready ? '#f7d774' : '#eef4fb';
+            const numText = String(shown);
+            ctx.fillText(numText, 128, 84);
+            const numWidth = ctx.measureText(numText).width;
+            ctx.font = 'bold 40px sans-serif';
+            ctx.fillStyle = ready ? '#f2c94c' : '#b7c6d6';
+            ctx.fillText(`/ ${QueensDomainEngine.EXCALIBUR_SOULS}`, 128 + numWidth + 10, 98);
+
+      if (this.excaliburCounterTexture) this.excaliburCounterTexture.needsUpdate = true;
+    }
+
+  /** Bloque la pierre d'Excalibur (réinjecté après chaque reconstruction des colliders). */
+  private addExcaliburCollider() {
+    if (!this.excaliburStone) return;
+    const p = this.excaliburStone.position;
+    const half = 0.8;
+    this.activeColliders.push({
+          id: 'ph_excalibur_stone',
+          minX: p.x - half,
+      maxX: p.x + half,
+      minY: 0,
+      maxY: 1.55,
+      minZ: p.z - half,
+      maxZ: p.z + half,
+      solid: true,
+    });
+  }
+
   /** Interactables visibles/activables en tenant compte de la progression. */
   private getActiveInteractables(): InteractableItem[] {
-    if (this.isPh()) {
-      const prog = this.phProgression;
-      return this.baseInteractables().filter((item) => {
-        if (item.kind === 'ph_item' && item.phItem) {
-          const owned: Record<string, boolean> = {
-            pickaxe: prog.hasPickaxe,
-            templeKey: prog.hasTempleKey,
-            obsidianBoots: prog.hasObsidianBoots,
-            doubleJump: prog.hasDoubleJump,
-            divingSuit: prog.hasDivingSuit,
-            rayStaff: prog.hasRayStaff,
-          };
-          if (owned[item.phItem]) return false;
-        }
-        if (item.kind === 'ph_door' && item.phDoorId && prog.dynamicFlags[item.phDoorId]) {
-          return false;
-        }
-        // Coffre du chasseur déjà pillé : plus de prompt
-        if (item.kind === 'ph_chest' && prog.hasBow) return false;
-        if (item.id === 'ph_end_bed' && !prog.dynamicFlags['ph_dead_world']) return false;
-        return true;
-      });
-    }
+      if (this.isPh()) {
+        const prog = this.phProgression;
+        const list = this.baseInteractables().filter((item) => {
+          if (item.kind === 'ph_item' && item.phItem) {
+            const owned: Record<string, boolean> = {
+              pickaxe: prog.hasPickaxe,
+              templeKey: prog.hasTempleKey,
+              obsidianBoots: prog.hasObsidianBoots,
+              doubleJump: prog.hasDoubleJump,
+              divingSuit: prog.hasDivingSuit,
+              rayStaff: prog.hasRayStaff,
+            };
+            if (owned[item.phItem]) return false;
+          }
+          if (item.kind === 'ph_door' && item.phDoorId && prog.dynamicFlags[item.phDoorId]) {
+            return false;
+          }
+          // Coffre du chasseur déjà pillé : plus de prompt
+          if (item.kind === 'ph_chest' && prog.hasBow) return false;
+          if (item.id === 'ph_end_bed' && !prog.dynamicFlags['ph_dead_world']) return false;
+          return true;
+        });
+        // Excalibur : prompt dynamique tant que l'épée est dans la pierre
+        if (this.excaliburStone && !prog.hasExcalibur) {
+                const p = this.excaliburStone.position;
+          list.push({
+            id: 'ph_excalibur',
+            kind: 'ph_excalibur',
+            position: { x: p.x, y: p.y, z: p.z },
+            radius: 2.4,
+            label: 'Excalibur — scellée dans la pierre',
+                      });
+                    }
+                    // La note du chevalier mort, assis contre son arbre
+                    if (this.excaliburNote) {
+                      const q = this.excaliburNote.position;
+                      list.push({
+                        id: 'ph_excalibur_note',
+                        kind: 'note',
+                        noteId: 'ph_excalibur_note',
+                        position: { x: q.x, y: q.y, z: q.z },
+                        radius: 2.9,
+                                    label: 'Lire la note posée sur le squelette',
+                      });
+                    }
+                    return list;
+      }
     return this.interactables.filter((item) => {
       if (item.id === 'cp_courtyard' && !this.progression.miniBossDefeated) return false;
       if (item.id === 'drawbridge_lever' && this.progression.drawbridgeLowered) return false;
@@ -1281,10 +1477,15 @@ export class QueensDomainEngine {
       this.pushHudSnapshot();
     }
     if (key === '7' && this.isPh() && this.phProgression.hasBow && this.combat.rightWeapon !== 'bow') {
-      this.combat.rightWeapon = 'bow';
-      this.syncWeaponVisibility();
-      this.pushHudSnapshot();
-    }
+          this.combat.rightWeapon = 'bow';
+          this.syncWeaponVisibility();
+          this.pushHudSnapshot();
+        }
+        if (key === '8' && this.isPh() && this.phProgression.hasExcalibur && this.combat.rightWeapon !== 'excalibur') {
+          this.combat.rightWeapon = 'excalibur';
+          this.syncWeaponVisibility();
+          this.pushHudSnapshot();
+        }
     if (key === 'm') {
       this.toggleMute();
     }
@@ -1560,8 +1761,9 @@ export class QueensDomainEngine {
             hasPickaxe: this.phProgression.hasPickaxe,
             hasRayStaff: this.phProgression.hasRayStaff,
             hasBoomerang: this.progression.hasBoomerang,
-            hasBow: this.phProgression.hasBow,
-          }
+                        hasBow: this.phProgression.hasBow,
+                        hasExcalibur: this.phProgression.hasExcalibur,
+                      }
         : { hasBoomerang: this.progression.hasBoomerang },
     );
     if (next !== this.combat.rightWeapon) {
@@ -1602,7 +1804,8 @@ export class QueensDomainEngine {
       [this.raystaffRig, 'raystaff'],
       [this.bowRig, 'bow'],
       [this.shieldRig, 'shield'],
-      [this.boomerangRig, 'boomerang'],
+            [this.boomerangRig, 'boomerang'],
+            [this.excaliburRig, 'excalibur'],
     ];
     for (const [rig, name] of rigs) {
       swapRigMesh(rig, name);
@@ -1615,6 +1818,18 @@ export class QueensDomainEngine {
     if (flyingBoomerang) {
       this.boomerang.mesh.clear();
       this.boomerang.mesh.add(flyingBoomerang);
+    }
+
+    // Excalibur plantée dans la pierre : même mesh que l'arme en main
+    if (this.excaliburBladeAnchor) {
+      const planted = createWeaponObject('excalibur');
+      if (planted) {
+        const fallback = this.excaliburBladeAnchor.children[0];
+        if (fallback) this.excaliburBladeAnchor.remove(fallback);
+        planted.rotation.x = Math.PI;
+        planted.scale.setScalar(1.2);
+        this.excaliburBladeAnchor.add(planted);
+      }
     }
 
     // La masse exposée sur son piédestal (Niveau 0) reçoit le même mesh.
@@ -1636,6 +1851,7 @@ export class QueensDomainEngine {
     this.raystaffRig.visible = this.combat.rightWeapon === 'raystaff';
     this.boomerangRig.visible = this.combat.rightWeapon === 'boomerang';
     this.bowRig.visible = this.combat.rightWeapon === 'bow';
+    this.excaliburRig.visible = this.combat.rightWeapon === 'excalibur';
   }
 
   private resetWorldPropsAndProgression() {
@@ -1735,13 +1951,16 @@ export class QueensDomainEngine {
   /** Démarre la grande aventure Prince House : la chambre du prince, au sommet de la tour. */
   /** Sauvegarde la progression aventure dans localStorage (objets, flags, checkpoint). */
   private savePhProgression() {
-    if (this.phase !== 'playing' || !this.isPh()) return;
-    try {
-      localStorage.setItem('ph_save_v1', JSON.stringify({ progression: this.phProgression }));
-    } catch {
-      // quota ou navigation privée — silencieux
+      if (this.phase !== 'playing' || !this.isPh()) return;
+      try {
+        localStorage.setItem(
+          'ph_save_v1',
+          JSON.stringify({ progression: this.phProgression, kills: this.combat.kills }),
+        );
+      } catch {
+        // quota ou navigation privée — silencieux
+      }
     }
-  }
 
   private readProtoInventory(): ProtoInventory {
     const inventory: ProtoInventory = {
@@ -1819,7 +2038,7 @@ export class QueensDomainEngine {
     if (protoSeal) protoSeal.visible = !p.demonDefeated;
   }
 
-  private loadPhSave(): { progression: ReturnType<typeof createInitialPhProgression> } | null {
+  private loadPhSave(): { progression: ReturnType<typeof createInitialPhProgression>; kills?: number } | null {
     try {
       const raw = localStorage.getItem('ph_save_v1');
       if (!raw) return null;
@@ -1843,8 +2062,10 @@ export class QueensDomainEngine {
       ? { ...fresh, ...restored, dynamicFlags: { ...(restored.dynamicFlags ?? {}) } }
       : fresh;
     this.combat = createInitialPlayerCombat();
-    const protoInventory = this.readProtoInventory();
-    this.progression = createInitialProgression();
+            // les ennemis vaincus sont cumulés sur la partie sauvegardée (sceau d'Excalibur)
+            this.combat.kills = Math.max(0, Math.floor(Number(save?.kills) || 0));
+        const protoInventory = this.readProtoInventory();
+        this.progression = createInitialProgression();
     // la baguette de feu est acquise dans le prototype — le prince la conserve en aventure
     this.progression.hasMagicStaff = protoInventory.hasMagicStaff;
     this.progression.hasMace = protoInventory.hasMace;
@@ -2852,7 +3073,7 @@ export class QueensDomainEngine {
       this.aerialBounceTimer > 0 &&
       !this.playerGrounded &&
       !this.diveAttackActive &&
-      (weapon === 'sword' || weapon === 'mace' || weapon === 'pickaxe')
+      (weapon === 'sword' || weapon === 'mace' || weapon === 'pickaxe' || weapon === 'excalibur')
     );
   }
 
@@ -2952,16 +3173,16 @@ export class QueensDomainEngine {
       if (!triggeredLunge) this.beginAttackStep();
     };
 
-    if (this.combat.rightWeapon === 'sword') {
-      beginSprintLungeIfNeeded();
-      beginBasicAttackStepIfNeeded();
-      this.rightSwingDuration = triggeredLunge ? 0.34 : 0.28;
-      this.rightSwingTimer = this.rightSwingDuration;
-      this.rightSwingCooldown = triggeredLunge ? 0.40 : 0.36;
-      this.swordHitDelivered = false;
-      this.sound.playSwordSwing();
-      if (triggeredLunge) this.pushHudSnapshot();
-    } else if (this.combat.rightWeapon === 'mace') {
+    if (this.combat.rightWeapon === 'sword' || this.combat.rightWeapon === 'excalibur') {
+          beginSprintLungeIfNeeded();
+          beginBasicAttackStepIfNeeded();
+          this.rightSwingDuration = triggeredLunge ? 0.34 : 0.28;
+          this.rightSwingTimer = this.rightSwingDuration;
+          this.rightSwingCooldown = triggeredLunge ? 0.40 : 0.36;
+          this.swordHitDelivered = false;
+          this.sound.playSwordSwing();
+          if (triggeredLunge) this.pushHudSnapshot();
+        } else if (this.combat.rightWeapon === 'mace') {
       beginSprintLungeIfNeeded();
       beginBasicAttackStepIfNeeded();
       this.rightSwingDuration = triggeredLunge ? 0.48 : 0.44;
@@ -3452,20 +3673,25 @@ export class QueensDomainEngine {
 
   private deliverSwordHit(includeEnvironment = true) {
     const isMace = this.combat.rightWeapon === 'mace';
-    const isPickaxe = this.combat.rightWeapon === 'pickaxe';
-    const wasLungeStrike = this.isLungeStrike;
-    const reach = wasLungeStrike ? (isMace ? 4.4 : 4.2) : isMace ? 3.5 : 3.3;
-    const damage = isPickaxe
-      ? wasLungeStrike
-        ? 30
-        : 18
-      : isMace
-      ? wasLungeStrike
-        ? MACE_LUNGE_DAMAGE
-        : MACE_BASE_DAMAGE
-      : wasLungeStrike
-      ? SWORD_LUNGE_DAMAGE
-      : SWORD_BASE_DAMAGE;
+        const isPickaxe = this.combat.rightWeapon === 'pickaxe';
+        const isExcalibur = this.combat.rightWeapon === 'excalibur';
+        const wasLungeStrike = this.isLungeStrike;
+        const reach = wasLungeStrike ? (isMace ? 4.4 : 4.2) : isMace ? 3.5 : isExcalibur ? 3.6 : 3.3;
+        const damage = isPickaxe
+          ? wasLungeStrike
+            ? 30
+            : 18
+          : isMace
+          ? wasLungeStrike
+            ? MACE_LUNGE_DAMAGE
+            : MACE_BASE_DAMAGE
+          : isExcalibur
+          ? wasLungeStrike
+            ? EXCALIBUR_LUNGE_DAMAGE
+            : EXCALIBUR_BASE_DAMAGE
+          : wasLungeStrike
+          ? SWORD_LUNGE_DAMAGE
+          : SWORD_BASE_DAMAGE;
     const impactImpulse = computeMeleeImpactImpulse(isMace, wasLungeStrike);
     const knockbackForce = impactImpulse.enemy;
     _v1.set(0, 0, -1).applyEuler(new THREE.Euler(0, this.yaw, 0)).normalize();
@@ -3593,7 +3819,8 @@ export class QueensDomainEngine {
       enemy.hp = 0;
       enemy.state = 'dead';
       enemy.deathTimer = 0.45;
-      this.combat.kills += 1;
+            this.combat.kills += 1;
+            if (this.isPh()) this.savePhProgression();
       this.sound.playEnemyDeath(enemy.spec.kind);
       const deathColor = enemy.spec.kind === 'fireslug' ? 0xff6a1a : enemy.spec.kind === 'crow' || enemy.spec.kind === 'bat' ? 0x5b4a68 : 0xe8d5b7;
       this.emitParticles(enemy.pos.x, enemy.pos.y + 1.0, enemy.pos.z, enemy.spec.kind === 'miniboss' || enemy.spec.kind === 'demon' ? 30 : 18, deathColor, 6.0, 0.55);
@@ -3630,7 +3857,29 @@ export class QueensDomainEngine {
 
   private tryInteract() {
     const target = findNearestInteractable(this.playerPos, this.getActiveInteractables());
-    if (!target) return;
+        if (!target) return;
+
+        // ----- Prince House : Excalibur, scellée dans la pierre de la forêt -----
+        if (target.kind === 'ph_excalibur') {
+          const prog = this.phProgression;
+          const souls = this.combat.kills;
+          const needed = QueensDomainEngine.EXCALIBUR_SOULS;
+          if (souls < needed) {
+            this.showBanner("La pierre refuse de céder. L'épée attend davantage d'âmes.", 3.4);
+            this.sound.playShieldBlock();
+            return;
+          }
+          prog.hasExcalibur = true;
+          this.combat.rightWeapon = 'excalibur';
+          this.syncWeaponVisibility();
+          if (this.excaliburBladeAnchor) this.excaliburBladeAnchor.visible = false;
+          if (this.excaliburCounter) this.excaliburCounter.visible = false;
+          this.sound.playKeyOrChest();
+          this.showBanner("EXCALIBUR ! L'épée des rois sort de la pierre. Dégâts +85 %.", 5.5);
+          this.emitParticles(this.playerPos.x, this.playerPos.y + 1.2, this.playerPos.z, 40, 0xf2c94c, 7.0, 0.8);
+          this.pushHudSnapshot();
+          return;
+        }
 
     // ----- Prince House : coffre du chasseur (arc) -----
     if (target.kind === 'ph_chest') {
@@ -3955,11 +4204,11 @@ export class QueensDomainEngine {
       if (px + 0.32 < b.minX || px - 0.32 > b.maxX || pz + 0.32 < b.minZ || pz - 0.32 > b.maxZ) continue;
       // box dont le dessous se situe entre la hauteur accroupie et la hauteur debout
       if (b.minY > feetY + CROUCH_HEIGHT - 0.05 && b.minY < feetY + PLAYER_HEIGHT + 0.06 && b.maxY > feetY + CROUCH_HEIGHT) {
-        return false;
-      }
-    }
-    return true;
-  }
+              return false;
+            }
+          }
+          return true;
+        }
 
   private computeNormalMoveVelocity(dt: number, intent: { forward: number; strafe: number }): { x: number; z: number } {
     if (hasArrowMovementKey(this.pressedKeys)) {
@@ -5203,8 +5452,13 @@ export class QueensDomainEngine {
     if (this.rightSwingTimer > 0) {
       this.rightSwingTimer = Math.max(0, this.rightSwingTimer - dt);
       const t = 1 - this.rightSwingTimer / Math.max(0.01, this.rightSwingDuration);
-      if (this.combat.rightWeapon === 'sword' || this.combat.rightWeapon === 'pickaxe') {
-        const meleeRig = this.combat.rightWeapon === 'pickaxe' ? this.pickaxeRig : this.swordRig;
+      if (this.combat.rightWeapon === 'sword' || this.combat.rightWeapon === 'pickaxe' || this.combat.rightWeapon === 'excalibur') {
+              const meleeRig =
+                this.combat.rightWeapon === 'pickaxe'
+                  ? this.pickaxeRig
+                  : this.combat.rightWeapon === 'excalibur'
+                  ? this.excaliburRig
+                  : this.swordRig;
         const hitThreshold = this.lungeAnimActive ? 0.22 : 0.45;
         if (t > hitThreshold && !this.swordHitDelivered) {
           this.swordHitDelivered = true;
@@ -5262,19 +5516,23 @@ export class QueensDomainEngine {
       }
     } else if (this.lungeAnimActive && (!this.playerGrounded || this.lungeLandingTimer > 0)) {
       const meleeRig =
-        this.combat.rightWeapon === 'pickaxe'
-          ? this.pickaxeRig
-          : this.combat.rightWeapon === 'mace'
-          ? this.maceRig
-          : this.swordRig;
-      meleeRig.position.set(0.26, -0.24, -0.96);
+              this.combat.rightWeapon === 'pickaxe'
+                ? this.pickaxeRig
+                : this.combat.rightWeapon === 'mace'
+                ? this.maceRig
+                : this.combat.rightWeapon === 'excalibur'
+                ? this.excaliburRig
+                : this.swordRig;
+            meleeRig.position.set(0.26, -0.24, -0.96);
       meleeRig.rotation.set(-1.61, 0.04, 0.04);
     } else {
       this.lungeAnimActive = false;
       const sprintTilt = this.combat.isSprinting ? 0.34 : 0;
       const sprintBack = this.combat.isSprinting ? 0.07 : 0;
       this.swordRig.position.set(0.44 + bobX, -0.46 - bobY - sprintBack * 0.5, -0.64 + sprintBack);
-      this.swordRig.rotation.set(-0.3 - sprintTilt, 0.14, -0.16 - sprintTilt * 0.4);
+            this.swordRig.rotation.set(-0.3 - sprintTilt, 0.14, -0.16 - sprintTilt * 0.4);
+            this.excaliburRig.position.copy(this.swordRig.position);
+            this.excaliburRig.rotation.copy(this.swordRig.rotation);
       this.maceRig.position.set(0.41 + bobX, -0.4 - bobY - sprintBack * 0.5, -0.58 + sprintBack);
       this.maceRig.rotation.set(-0.22 - sprintTilt, -0.14, 0.12 + sprintTilt * 0.3);
       this.staffRig.position.set(0.42 + bobX, -0.44 - bobY - sprintBack * 0.5, -0.62 + sprintBack);
@@ -5287,11 +5545,13 @@ export class QueensDomainEngine {
 
     if (this.diveAttackActive || this.diveAttackGroundHoldTimer > 0) {
       const diveRig =
-        this.combat.rightWeapon === 'pickaxe'
-          ? this.pickaxeRig
-          : this.combat.rightWeapon === 'mace'
-          ? this.maceRig
-          : this.swordRig;
+              this.combat.rightWeapon === 'pickaxe'
+                ? this.pickaxeRig
+                : this.combat.rightWeapon === 'mace'
+                ? this.maceRig
+                : this.combat.rightWeapon === 'excalibur'
+                ? this.excaliburRig
+                : this.swordRig;
       if (this.diveAttackActive) {
         // Plongée : arme relevée et centrée, lame entière visible pointée vers le sol.
         diveRig.position.set(0.22, 0.03, -0.44);
@@ -5319,7 +5579,7 @@ export class QueensDomainEngine {
     }
 
     // Rayon hitscan : extinction du visuel
-    // decay des flashs destructibles
+        // decay des flashs destructibles
     for (let i = this.phFlashes.length - 1; i >= 0; i--) {
       const f = this.phFlashes[i];
       f.t -= dt;
@@ -5348,7 +5608,7 @@ export class QueensDomainEngine {
       this.currentPhZone = phZone;
       this.currentZone = 'bridge'; // valeur neutre, non utilisée en mode PH
       targetHex = PH_ZONE_FOG_COLORS[phZone];
-      if (this.phProgression.dynamicFlags['ph_dead_world']) targetHex = 0x0d0d12;
+      if (this.phProgression.dynamicFlags['ph_dead_world']) targetHex = 0x6e6e78;
       targetDensity =
         phZone === 'ph_tower'
           ? 0.052
@@ -5454,6 +5714,8 @@ export class QueensDomainEngine {
       if (this.scene.fog instanceof THREE.FogExp2) {
         this.phSkyMat.uniforms.horizon.value.copy(this.scene.fog.color);
       }
+      const deadWorld = !!this.phProgression.dynamicFlags['ph_dead_world'];
+      this.phSkyMat.uniforms.zenith.value.setHex(deadWorld ? 0x4a4a52 : 0x5d7fa8);
       this.phSunMesh.position.copy(this.camera.position).addScaledVector(PH_SUN_DIR, 200);
       this.phCloudGroup.position.copy(this.camera.position);
       this.phCloudGroup.rotation.y = performance.now() * 0.000006;
@@ -5519,8 +5781,9 @@ export class QueensDomainEngine {
             doubleJump: this.phProgression.hasDoubleJump,
             divingSuit: this.phProgression.hasDivingSuit,
             rayStaff: this.phProgression.hasRayStaff,
-            bow: this.phProgression.hasBow,
-          }
+                        bow: this.phProgression.hasBow,
+                        excalibur: this.phProgression.hasExcalibur,
+                      }
         : null,
       activeNoteId: this.activeNoteId,
       phFade: this.phFade,

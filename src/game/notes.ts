@@ -108,11 +108,22 @@ export const NOTE_REGISTRY: Record<string, NoteContent> = {
     id: 'ph_ruins_note',
     title: 'Tablette céleste',
     paragraphs: [
-      '« Ici les astrologues marchaient entre les étoiles. Leur don : sauter une fois, puis sauter encore, porté par le vent du ciel.',
-      'L’épreuve n’est pas la force mais la persévérance : celui qui gravit la spirale de pierre mérite le don. Prends-le, et que le vide ne t’arrête plus jamais. »',
-    ],
-  },
-};
+          '« Ici les astrologues marchaient entre les étoiles. Leur don : sauter une fois, puis sauter encore, porté par le vent du ciel.',
+          'L’épreuve n’est pas la force mais la persévérance : celui qui gravit la spirale de pierre mérite le don. Prends-le, et que le vide ne t’arrête plus jamais. »',
+        ],
+      },
+
+      ph_excalibur_note: {
+        id: 'ph_excalibur_note',
+        title: 'Dernière volonté d’un chevalier',
+        paragraphs: [
+          '« Je me suis assis contre cet arbre il y a trois jours. La lame est là, à quelques pas, plantée dans la pierre comme un roi dans son trône.',
+          'J’ai essayé. Elle n’a pas bougé d’un doigt. J’ai cru que c’était la poigne, alors j’ai serré jusqu’au sang. Rien.',
+          'Puis j’ai compris : ce n’est pas le bras qui la soulève. Seul celui qui a triomphé de cent adversaires pourrait avoir la force pour Excalibur — cent vaincus, pas cent frappés. Le royaume ne se donne pas à un homme, il se donne à celui qui l’a mérité.',
+          'Je n’en ai vaincu que soixante-trois. Qu’un autre s’assoie ici quand il aura fini son compte. »',
+        ],
+      },
+    };
 
 export function getNoteContent(id: string | null): NoteContent {
   if (id && NOTE_REGISTRY[id]) return NOTE_REGISTRY[id];

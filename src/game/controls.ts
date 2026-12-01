@@ -67,7 +67,7 @@ export function cycleRightWeapon(
   hasMagicStaff: boolean,
   deltaY: number,
   hasMace = false,
-  extras?: { hasPickaxe?: boolean; hasRayStaff?: boolean; hasBoomerang?: boolean; hasBow?: boolean },
+  extras?: { hasPickaxe?: boolean; hasRayStaff?: boolean; hasBoomerang?: boolean; hasBow?: boolean; hasExcalibur?: boolean },
 ): RightHandWeapon {
   const unlocked: RightHandWeapon[] = ['sword'];
   if (hasMace) unlocked.push('mace');
@@ -76,6 +76,7 @@ export function cycleRightWeapon(
   if (extras?.hasBow) unlocked.push('bow');
   if (extras?.hasPickaxe) unlocked.push('pickaxe');
   if (extras?.hasRayStaff) unlocked.push('raystaff');
+  if (extras?.hasExcalibur) unlocked.push('excalibur');
 
   if (unlocked.length <= 1 || deltaY === 0) {
     return unlocked.includes(current) ? current : 'sword';

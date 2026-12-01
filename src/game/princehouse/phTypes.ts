@@ -77,6 +77,7 @@ export function createInitialPhProgression(): PhProgression {
     hasDivingSuit: false,
     hasRayStaff: false,
     hasBow: false,
+    hasExcalibur: false,
     dynamicFlags: {},
     activeCheckpoint: 'ph_bedroom',
     mageDefeated: false,
@@ -128,12 +129,18 @@ export const PH_ITEM_META: Record<PhItemId, PhItemMeta> = {
     pickupBanner: 'Bâton de rayon obtenu ! Un rayon d’énergie qui fait fondre la glace. (Touche 6 / Molette)',
   },
   bow: {
-    id: 'bow',
-    label: 'Arc du chasseur',
-    short: 'Arc',
-    pickupBanner: 'Arc du chasseur obtenu ! Ses flèches portent deux fois plus loin que le boomerang. (Touche 7 / Molette)',
-  },
-};
+      id: 'bow',
+      label: 'Arc du chasseur',
+      short: 'Arc',
+      pickupBanner: 'Arc du chasseur obtenu ! Ses flèches portent deux fois plus loin que le boomerang. (Touche 7 / Molette)',
+    },
+    excalibur: {
+      id: 'excalibur',
+      label: 'Excalibur',
+      short: 'Excal.',
+      pickupBanner: 'EXCALIBUR ! L’épée des rois sort de la pierre. Dégâts +85 %. (Touche 8 / Molette)',
+    },
+  };
 
 /** Positions des points de sauvegarde Prince House (coordonnées monde, offset inclus). */
 export const PH_CHECKPOINT_POSITIONS: Record<string, Vec3> = {

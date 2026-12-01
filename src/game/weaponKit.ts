@@ -15,6 +15,7 @@ export const WEAPON_KIT_URL = '/assets/weapons/weapons.glb';
 
 export type WeaponKitName =
   | 'sword'
+  | 'excalibur'
   | 'mace'
   | 'staff'
   | 'shield'
@@ -96,6 +97,7 @@ export function createWeaponObject(name: WeaponKitName): THREE.Object3D | null {
 /** Recadrage FPS par arme (le modèle est centré sur la poignée). */
 const FRAMING: Record<string, { scale: number; offset: [number, number, number]; rotY?: number }> = {
   sword: { scale: 0.9, offset: [0, 0.03, -0.05] },
+  excalibur: { scale: 0.78, offset: [0, 0.04, -0.02] },
   mace: { scale: 0.92, offset: [0, 0.02, -0.04] },
   staff: { scale: 0.9, offset: [0, 0.02, -0.05] },
   // bouclier retourné : le joueur voit le dos (poignée + attaches)
