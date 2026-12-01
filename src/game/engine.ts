@@ -191,6 +191,13 @@ interface ParticleSlot {
 // Reusable scratch math objects (zero per-frame allocations)
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
+// Direction de la source lumineuse principale par monde (vers la lumière).
+const PROTO_SUN_DIR = new THREE.Vector3(-28, 34, -105).normalize(); // lune du ciel proto
+const PH_SUN_DIR = new THREE.Vector3(0.5, 0.75, -0.55).normalize(); // soleil nord-est du ciel jour PH
+const PH_SKY_ZONES = new Set<PhZoneId>([
+  'ph_tower', 'ph_plains', 'ph_mountains', 'ph_forest', 'ph_temple',
+  'ph_bridge', 'ph_ruins', 'ph_swamp', 'ph_station', 'ph_ice',
+]);
 const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _scale = new THREE.Vector3();
@@ -227,6 +234,13 @@ export class QueensDomainEngine {
   private world: BuiltWorld;
   public sound: SoundEngine;
   private isSoftwareGl: boolean;
+  private keyLight!: THREE.DirectionalLight;
+  private keyLightTarget!: THREE.Object3D;
+  private hemi!: THREE.HemisphereLight;
+  private phSkyMesh!: THREE.Mesh;
+  private phSkyMat!: THREE.ShaderMaterial;
+  private phSunMesh!: THREE.Mesh;
+  private phCloudGroup!: THREE.Group;
 
   private phase: GamePhase = 'title';
   private keyboardLayout: KeyboardLayout = 'azerty';
@@ -469,28 +483,102 @@ export class QueensDomainEngine {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.pmremEnv = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environment = this.pmremEnv;
+    this.scene.environmentIntensity = 0.18;
     pmrem.dispose();
 
     // Warm/cool PS1 twilight lighting rig (1 shadow caster max)
-    const hemi = new THREE.HemisphereLight(0x7c8cc4, 0x3b2c26, 0.95);
+    const hemi = new THREE.HemisphereLight(0x7c8cc4, 0x3b2c26, 0.3);
+    this.hemi = hemi;
     this.scene.add(hemi);
 
     const keyLight = new THREE.DirectionalLight(0xffdfb0, 1.5);
-    keyLight.position.set(18, 34, 12);
+    this.keyLight = keyLight;
+    this.keyLightTarget = new THREE.Object3D();
+    keyLight.target = this.keyLightTarget;
+    this.scene.add(this.keyLightTarget);
     if (!this.isSoftwareGl) {
       keyLight.castShadow = true;
-      keyLight.shadow.mapSize.set(1024, 1024);
-      keyLight.shadow.camera.left = -45;
-      keyLight.shadow.camera.right = 45;
-      keyLight.shadow.camera.top = 45;
-      keyLight.shadow.camera.bottom = -45;
+      keyLight.shadow.mapSize.set(2048, 2048);
+      keyLight.shadow.camera.left = -70;
+      keyLight.shadow.camera.right = 70;
+      keyLight.shadow.camera.top = 70;
+      keyLight.shadow.camera.bottom = -70;
+      keyLight.shadow.camera.near = 5;
+      keyLight.shadow.camera.far = 180;
       keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.4;
     }
     this.scene.add(keyLight);
 
-    const southernFill = new THREE.DirectionalLight(0x6f82c7, 0.46);
+    const southernFill = new THREE.DirectionalLight(0x6f82c7, 0.3);
     southernFill.position.set(-24, 22, 58);
     this.scene.add(southernFill);
+
+    // Ciel jour + soleil du monde Prince House, aligné sur la clé directionnelle.
+    const phSkyGeo = new THREE.SphereGeometry(220, 24, 12);
+    this.phSkyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        zenith: { value: new THREE.Color(0x5d7fa8) },
+        horizon: { value: new THREE.Color(0x9fb8d4) },
+      },
+      vertexShader: `
+        varying vec3 vPos;
+        void main() {
+          vPos = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 zenith;
+        uniform vec3 horizon;
+        varying vec3 vPos;
+        void main() {
+          float h = normalize(vPos).y;
+          gl_FragColor = vec4(mix(horizon, zenith, smoothstep(-0.08, 0.5, h)), 1.0);
+        }
+      `,
+    });
+    this.phSkyMesh = new THREE.Mesh(phSkyGeo, this.phSkyMat);
+    this.phSkyMesh.renderOrder = -20;
+    this.phSkyMesh.frustumCulled = false;
+    this.phSkyMesh.visible = false;
+    this.scene.add(this.phSkyMesh);
+    this.phSunMesh = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(9, 1),
+      new THREE.MeshBasicMaterial({ color: 0xffe08a, fog: false }),
+    );
+    this.phSunMesh.frustumCulled = false;
+    this.phSunMesh.visible = false;
+    this.scene.add(this.phSunMesh);
+
+    // Nuages bas sombres, ciel jour menaçant — dérivent lentement autour du joueur.
+    this.phCloudGroup = new THREE.Group();
+    const cloudGeo = new THREE.IcosahedronGeometry(1, 0);
+    const cloudTop = new THREE.Color(0x9aa0b8);
+    const cloudDark = new THREE.Color(0x4e5268);
+    for (let i = 0; i < 30; i++) {
+      const puff = new THREE.Group();
+      const shade = cloudTop.clone().lerp(cloudDark, Math.random());
+      const mat = new THREE.MeshBasicMaterial({ color: shade, fog: false, transparent: true, opacity: 0.94 });
+      const lobes = 3 + Math.floor(Math.random() * 4);
+      for (let j = 0; j < lobes; j++) {
+        const m = new THREE.Mesh(cloudGeo, mat);
+        m.position.set((Math.random() - 0.5) * 30, (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 14);
+        m.scale.set(8 + Math.random() * 12, 2.2 + Math.random() * 3, 5 + Math.random() * 8);
+        m.frustumCulled = false;
+        puff.add(m);
+      }
+      const az = Math.random() * Math.PI * 2;
+      const el = 0.2 + Math.random() * 0.6;
+      const dist = 185 + Math.random() * 25;
+      puff.position.set(Math.cos(az) * Math.cos(el) * dist, Math.sin(el) * dist, Math.sin(az) * Math.cos(el) * dist);
+      puff.rotation.y = Math.random() * Math.PI;
+      this.phCloudGroup.add(puff);
+    }
+    this.phCloudGroup.visible = false;
+    this.scene.add(this.phCloudGroup);
 
     // Textures & World
     this.textures = createPs1Textures();
@@ -796,6 +884,7 @@ export class QueensDomainEngine {
       group.userData.editorEnemyId = spec.id;
       group.traverse((child) => {
         child.userData.editorEnemyId = spec.id;
+        if ((child as THREE.Mesh).isMesh) child.castShadow = true;
       });
       this.scene.add(group);
       if (spec.kind === 'demon') {
@@ -5356,6 +5445,32 @@ export class QueensDomainEngine {
       !this.combat.isFallingInPit &&
       this.currentZone !== 'hell' &&
       this.camera.position.y > -80;
+    const phSkyVisible = this.isPh() && PH_SKY_ZONES.has(this.currentPhZone);
+    this.phSkyMesh.visible = phSkyVisible;
+    this.phSunMesh.visible = phSkyVisible;
+    this.phCloudGroup.visible = phSkyVisible;
+    if (phSkyVisible) {
+      this.phSkyMesh.position.copy(this.camera.position);
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.phSkyMat.uniforms.horizon.value.copy(this.scene.fog.color);
+      }
+      this.phSunMesh.position.copy(this.camera.position).addScaledVector(PH_SUN_DIR, 200);
+      this.phCloudGroup.position.copy(this.camera.position);
+      this.phCloudGroup.rotation.y = performance.now() * 0.000006;
+    }
+  }
+
+  /** La lumière principale suit le joueur ; direction/couleur = source dans le ciel du monde actif. */
+  private updateKeyLight() {
+    if (!this.keyLight.castShadow) return;
+    const ph = this.isPh();
+    const dir = ph ? PH_SUN_DIR : PROTO_SUN_DIR;
+    const center = this.phase === 'title' ? this.camera.position : this.playerPos;
+    this.keyLight.color.setHex(ph ? 0xffd9a0 : 0xcdd8f2);
+    this.keyLight.intensity = ph ? 5 : 4;
+    this.hemi.intensity = ph ? 0.55 : 0.3;
+    this.keyLight.position.copy(center).addScaledVector(dir, 60);
+    this.keyLightTarget.position.copy(center);
   }
 
   private isBossEncounterVisible(enemy: ActiveEnemy) {
@@ -5507,6 +5622,7 @@ export class QueensDomainEngine {
 
     this.updateCamera(elapsed, dt);
     this.syncSkyboxToCamera();
+    this.updateKeyLight();
     if (this.composer) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
     this.scheduleNextFrame();
