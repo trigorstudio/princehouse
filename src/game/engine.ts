@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createPs1Textures, type Ps1Textures } from './textures';
 import { SoundEngine } from './audio';
 import {
@@ -215,6 +219,7 @@ export class QueensDomainEngine {
   private container: HTMLElement;
   private onHudUpdate: (snap: HudSnapshot) => void;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private pmremEnv: THREE.Texture;
@@ -420,6 +425,46 @@ export class QueensDomainEngine {
     this.camera = new THREE.PerspectiveCamera(72, w / h, 0.1, 260);
     this.scene.add(this.camera);
 
+    // Post-traitement : GTAO (occlusion ambiante) + sortie tonemap/sRGB.
+    // Désactivé en software GL (trop lourd) — rendu direct dans ce cas.
+    if (!this.isSoftwareGl) {
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      const gtao = new GTAOPass(this.scene, this.camera, w, h);
+      gtao.updateGtaoMaterial({ radius: 0.4, thickness: 1.5, distanceExponent: 1.2 });
+      gtao.blendIntensity = 0.9;
+      // L'AO s'estompe avec la distance : sinon les silhouettes lointaines
+      // ressortent dans le brouillard au lieu d'y disparaître.
+      gtao.blendMaterial.uniforms.tDepth = { value: gtao.depthTexture };
+      gtao.blendMaterial.uniforms.cameraNear = { value: this.camera.near };
+      gtao.blendMaterial.uniforms.cameraFar = { value: this.camera.far };
+      gtao.blendMaterial.uniforms.fadeStart = { value: 10 };
+      gtao.blendMaterial.uniforms.fadeEnd = { value: 30 };
+      gtao.blendMaterial.fragmentShader = /* glsl */ `
+        uniform float intensity;
+        uniform sampler2D tDiffuse;
+        uniform sampler2D tDepth;
+        uniform float cameraNear;
+        uniform float cameraFar;
+        uniform float fadeStart;
+        uniform float fadeEnd;
+        varying vec2 vUv;
+
+        #include <packing>
+
+        void main() {
+          vec4 texel = texture2D( tDiffuse, vUv );
+          vec3 ao = mix( vec3( 1. ), texel.rgb, intensity );
+          float fragCoordZ = texture2D( tDepth, vUv ).x;
+          float dist = - perspectiveDepthToViewZ( fragCoordZ, cameraNear, cameraFar );
+          ao = mix( ao, vec3( 1. ), smoothstep( fadeStart, fadeEnd, dist ) );
+          gl_FragColor = vec4( ao, texel.a );
+        }`;
+      gtao.blendMaterial.needsUpdate = true;
+      this.composer.addPass(gtao);
+      this.composer.addPass(new OutputPass());
+    }
+
     // Mandatory studio environment reflection
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.pmremEnv = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -623,6 +668,7 @@ export class QueensDomainEngine {
     const rw = Math.max(240, Math.floor(w * ps1Scale));
     const rh = Math.max(180, Math.floor(h * ps1Scale));
     this.renderer.setSize(rw, rh, false);
+    this.composer?.setSize(rw, rh);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -5461,7 +5507,8 @@ export class QueensDomainEngine {
 
     this.updateCamera(elapsed, dt);
     this.syncSkyboxToCamera();
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
     this.scheduleNextFrame();
   };
 
@@ -5508,6 +5555,7 @@ export class QueensDomainEngine {
       disposePhWorld(this.scene, this.phWorld);
       this.phWorld = null;
     }
+    this.composer?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
